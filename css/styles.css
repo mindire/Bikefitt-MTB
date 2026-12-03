@@ -1635,3 +1635,228 @@ html { scroll-padding-top: 140px; }
     width: auto;
   }
 }
+
+/* ==========================================================================
+   VeloFit v3.2 — Cycling Atelier / Swiss Workshop Theme
+   Warm tactile surfaces, crisp vermilion accent, editorial hierarchy,
+   zero generic blue-on-slate AI/SaaS aesthetic.
+   ========================================================================== */
+:root {
+  --background: #f4f1ea;
+  --card: #fdfcf9;
+  --border: #e2ddd2;
+  --foreground: #181715;
+  --muted-foreground: #625d55;
+  --primary: #d94e1f;
+  --primary-foreground: #ffffff;
+  --link: #c2410c;
+  --success: #1f7a4c;
+  --warning: #b45309;
+  --error: #b91c1c;
+
+  --color-bg: var(--background);
+  --color-surface: var(--card);
+  --color-surface-subtle: #ece8de;
+  --color-surface-elevated: #ffffff;
+  --color-border: var(--border);
+  --color-border-strong: #cfc8b8;
+  --color-text: var(--foreground);
+  --color-text-muted: var(--muted-foreground);
+  --color-accent: var(--primary);
+  --color-accent-fg: var(--primary-foreground);
+  --color-accent-soft: rgba(217, 78, 31, 0.11);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-error: var(--error);
+
+  --vf-primary: var(--primary);
+  --vf-success: var(--success);
+  --vf-warning: var(--warning);
+  --vf-error: var(--error);
+  --vf-muted: var(--muted-foreground);
+  --vf-fg: var(--foreground);
+  --vf-surface-alt: var(--color-surface-subtle);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #141312;
+    --card: #1d1c1a;
+    --border: #2e2c28;
+    --foreground: #f4f1ea;
+    --muted-foreground: #a39d92;
+    --primary: #ea5829;
+    --primary-foreground: #ffffff;
+    --link: #fb923c;
+    --success: #2ea86a;
+    --warning: #e09124;
+    --error: #e05252;
+
+    --color-surface-subtle: #252320;
+    --color-surface-elevated: #272522;
+    --color-border-strong: #423f39;
+    --color-accent-soft: rgba(234, 88, 41, 0.16);
+  }
+}
+
+body {
+  background: var(--color-bg);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
+}
+
+/* Crisp editorial header */
+.vf-header {
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+  box-shadow: none;
+}
+
+.vf-brand-badge {
+  background: var(--color-text);
+  color: var(--color-surface);
+  border-radius: 6px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.vf-brand-title {
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+
+/* Clean underline tab bar instead of heavy pill tabs */
+.vf-nav {
+  gap: 0.25rem;
+  border-top: 1px solid var(--color-border);
+  padding-top: 0.25rem;
+}
+
+.vf-nav-tab {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 0.6rem 0.85rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.vf-nav-tab.active {
+  background: transparent;
+  color: var(--color-text);
+  border-bottom-color: var(--color-accent);
+}
+
+/* Architectural flat cards with subtle hairline borders & generous breathing room */
+.vf-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  padding: 1.15rem;
+  box-shadow: 0 1px 2px rgba(24, 23, 21, 0.04);
+}
+
+.vf-card-title {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+/* Clean segmented stepper */
+.vf-stepper {
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  padding: 4px;
+}
+
+.vf-step-btn {
+  border-radius: 7px;
+  font-weight: 600;
+}
+
+.vf-step-btn.active {
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+/* Tactile workshop buttons */
+.vf-btn {
+  border-radius: 8px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  transition: transform 0.1s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.vf-btn:active {
+  transform: scale(0.98);
+}
+
+.vf-btn--primary {
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  border-color: var(--color-accent);
+}
+
+.vf-btn--secondary {
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-border-strong);
+}
+
+.vf-profile-card {
+  border-radius: 8px;
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+}
+
+.vf-profile-card.active {
+  background: var(--color-surface);
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 1px var(--color-accent);
+}
+
+.vf-demo-card {
+  border-radius: 8px;
+  background: var(--color-surface-subtle);
+  border: 1px dashed var(--color-border-strong);
+}
+
+.vf-unit-toggle {
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.vf-unit-btn.active {
+  background: var(--color-text);
+  color: var(--color-surface);
+  border-radius: 6px;
+}
+
+.vf-badge--accent {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  border: 1px solid rgba(217, 78, 31, 0.25);
+}
+
+.vf-rec-card {
+  border-left: 3px solid var(--color-accent);
+}
+
+.vf-input,
+.vf-select,
+.vf-textarea {
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 8px;
+}
+
+.vf-input:focus,
+.vf-select:focus,
+.vf-textarea:focus {
+  background: var(--color-surface);
+  border-color: var(--color-accent);
+  outline: none;
+}
