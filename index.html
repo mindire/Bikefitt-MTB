@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="VeloFit" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-180.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
-  <link rel="stylesheet" href="./css/styles.css?v=11" />
+  <link rel="stylesheet" href="./css/styles.css?v=12" />
 </head>
 <body>
   <div class="vf-shell">
@@ -762,6 +762,7 @@
         <h3 id="accuracy-modal-title" class="vf-card-title">How to Get Pro-Level AI Accuracy</h3>
         <button id="close-accuracy-modal-btn" type="button" class="vf-btn vf-btn--ghost vf-btn--sm" aria-label="Close">✕</button>
       </div>
+      <div id="painters-tape-diagram"></div>
       <div class="vf-stack-sm" style="font-size:0.86rem;line-height:1.5;">
         <div class="vf-pain-adj-card">
           <strong>1. The Painter's Tape Trick (Biggest Win)</strong>
@@ -777,16 +778,36 @@
         </div>
         <div class="vf-pain-adj-card">
           <strong>4. 5-Second Loupe Check</strong>
-          <div class="vf-card-subtitle">In Step 2, check the <strong>Hip</strong> and <strong>Knee</strong> pins first—those two control 90% of saddle-height accuracy. Drag with the 2.2× magnifier if needed.</div>
+          <div class="vf-card-subtitle">In Step 2, tap any joint chip to see its visual placement popup, then drag with the 2.2× magnifier if needed.</div>
         </div>
       </div>
       <button id="done-accuracy-modal-btn" type="button" class="vf-btn vf-btn--primary vf-btn--block">Got It</button>
     </div>
   </div>
 
+  <!-- ==================== PINPOINT GUIDE MODAL (Step 2) ==================== -->
+  <div
+    id="pin-guide-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="pin-guide-title"
+    aria-hidden="true"
+    class="vf-modal-backdrop vf-hidden"
+  >
+    <div class="vf-modal vf-stack-md">
+      <div class="vf-row-between">
+        <h3 id="pin-guide-title" class="vf-card-title">Joint Placement Guide</h3>
+        <button id="close-pin-guide-btn" type="button" class="vf-btn vf-btn--ghost vf-btn--sm" aria-label="Close">✕</button>
+      </div>
+      <div id="pin-guide-svg"></div>
+      <p id="pin-guide-text" class="vf-card-subtitle" style="font-size:0.88rem;line-height:1.55;"></p>
+      <button id="done-pin-guide-btn" type="button" class="vf-btn vf-btn--primary vf-btn--block">Got It</button>
+    </div>
+  </div>
+
   <!-- Toast Notification Region -->
   <div id="toast-region" class="vf-toast-region" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/app.js?v=11"></script>
+  <script type="module" src="./js/app.js?v=12"></script>
 </body>
 </html>

@@ -48,6 +48,11 @@ import {
   drawAngleGraph,
   drawDynamicFrame
 } from './video-analyzer.js';
+import {
+  renderPainZoneSvg,
+  renderPaintersTapeSvg,
+  renderPinGuideSvg
+} from './diagrams.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -609,7 +614,7 @@ function renderBonyCue() {
   const cueEl = document.getElementById('bony-landmark-cue');
   if (!cueEl) return;
   const meta = LANDMARK_META[state.selectedPin] || LANDMARK_META.knee;
-  cueEl.innerHTML = `<strong>${escapeHtml(meta.label)} (${escapeHtml(meta.bonyTarget)}):</strong> ${escapeHtml(meta.cue)}`;
+  cueEl.innerHTML = `<strong>${escapeHtml(meta.label)} (${escapeHtml(meta.bonyTarget)}):</strong> ${escapeHtml(meta.cue)} <span style="color:var(--color-accent);font-weight:700;">· Tap for diagram ↗</span>`;
 }
 
 function renderLiveAngles() {
@@ -1209,6 +1214,8 @@ function renderPainDetail() {
       <span class="vf-badge vf-badge--accent">${escapeHtml(p.severity)}</span>
     </div>
 
+    ${renderPainZoneSvg(p.id)}
+
     <div class="vf-stack-sm">
       <strong style="font-size:0.8rem;text-transform:uppercase;letter-spacing:0.04em;color:var(--vf-muted);">
         Primary Bike-Fit Causes
@@ -1482,6 +1489,8 @@ async function boot() {
   const accModal = document.getElementById('accuracy-modal');
   const openAccModal = () => {
     if (!accModal) return;
+    const tapeBox = document.getElementById('painters-tape-diagram');
+    if (tapeBox && !tapeBox.innerHTML) tapeBox.innerHTML = renderPaintersTapeSvg();
     accModal.classList.remove('vf-hidden');
     accModal.setAttribute('aria-hidden', 'false');
   };
@@ -1493,6 +1502,36 @@ async function boot() {
   document.getElementById('open-accuracy-guide-btn')?.addEventListener('click', openAccModal);
   document.getElementById('close-accuracy-modal-btn')?.addEventListener('click', closeAccModal);
   document.getElementById('done-accuracy-modal-btn')?.addEventListener('click', closeAccModal);
+
+  // Pinpoint Guide popup modal (Step 2)
+  const pinModal = document.getElementById('pin-guide-modal');
+  const openPinGuide = (pinKey) => {
+    if (!pinModal) return;
+    const info = renderPinGuideSvg(pinKey);
+    const titleEl = document.getElementById('pin-guide-title');
+    const svgEl = document.getElementById('pin-guide-svg');
+    const txtEl = document.getElementById('pin-guide-text');
+    if (titleEl) titleEl.textContent = info.title;
+    if (svgEl) svgEl.innerHTML = info.svg;
+    if (txtEl) txtEl.textContent = info.tip;
+    pinModal.classList.remove('vf-hidden');
+    pinModal.setAttribute('aria-hidden', 'false');
+  };
+  const closePinGuide = () => {
+    if (!pinModal) return;
+    pinModal.classList.add('vf-hidden');
+    pinModal.setAttribute('aria-hidden', 'true');
+  };
+  document.getElementById('close-pin-guide-btn')?.addEventListener('click', closePinGuide);
+  document.getElementById('done-pin-guide-btn')?.addEventListener('click', closePinGuide);
+  document.getElementById('bony-landmark-cue')?.addEventListener('click', () => {
+    openPinGuide(state.selectedPin);
+  });
+  const cueBox = document.getElementById('bony-landmark-cue');
+  if (cueBox) {
+    cueBox.style.cursor = 'pointer';
+    cueBox.title = 'Tap for visual placement guide';
+  }
   document.getElementById('demo-video-btn')?.addEventListener('click', () => {
     selectBikeType('indoor_trainer');
     const clip = createDynamicDemoClip('indoor_trainer');
