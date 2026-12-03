@@ -95,6 +95,49 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
   }
 }
 
+/**
+ * Analyze an array of pre-captured canvas frames (from the in-app self-timer video recorder)
+ * directly through poseService without needing video decoding or seeking.
+ */
+export async function analyzeCapturedFrames(rawFrames, width, height, poseService, {
+  fps = 10,
+  bikeType = 'indoor_trainer',
+  onProgress
+} = {}) {
+  const frames = [];
+  let detectedFacing = true;
+  const total = rawFrames.length;
+
+  for (let i = 0; i < total; i++) {
+    const rf = rawFrames[i];
+    const res = await poseService.detect(rf.image, {});
+    if (res && (res.status === 'SNAPPED_HIGH' || res.status === 'SNAPPED_CHECK') && res.landmarks) {
+      if (typeof res.facingRight === 'boolean') detectedFacing = res.facingRight;
+      frames.push({
+        timeSec: rf.timeSec,
+        image: rf.image,
+        landmarks: res.landmarks,
+        facingRight: detectedFacing
+      });
+    }
+    if (onProgress) onProgress((i + 1) / Math.max(1, total), i + 1, total);
+  }
+
+  if (frames.length < 3) {
+    throw new Error('Could not detect a clear side-view cyclist across enough frames. Ensure your full body is inside the framing guide.');
+  }
+
+  const summary = computeDynamicSummary(frames, bikeType, width, height, detectedFacing);
+  return {
+    frames,
+    width,
+    height,
+    facingRight: detectedFacing,
+    fps,
+    summary
+  };
+}
+
 function seekVideo(video, timeSec) {
   return new Promise((resolve) => {
     const onSeeked = () => {

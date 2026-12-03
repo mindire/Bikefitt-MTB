@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'velofit-shell-v3';
+const SHELL_CACHE = 'velofit-shell-v4';
 const AI_CACHE = 'velofit-ai-v1';
 
 const SHELL_ASSETS = [

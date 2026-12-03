@@ -42,6 +42,7 @@ import { createCanvasEditor, loadNormalizedImage } from './canvas-editor.js';
 import { createCameraController } from './camera.js';
 import { createHistoryController } from './history-ui.js';
 import {
+  analyzeCapturedFrames,
   analyzeVideoFile,
   createDynamicDemoClip,
   drawAngleGraph,
@@ -902,6 +903,35 @@ async function handleVideoUpload(file) {
   }
 }
 
+async function handleLiveVideoFrames({ frames, width, height, fps }) {
+  const progWrap = document.getElementById('video-progress-wrap');
+  const progBar = document.getElementById('video-progress-bar');
+  const progPct = document.getElementById('video-progress-pct');
+  const progTxt = document.getElementById('video-progress-text');
+
+  if (progWrap) progWrap.classList.remove('vf-hidden');
+  try {
+    const clip = await analyzeCapturedFrames(frames, width, height, poseService, {
+      fps,
+      bikeType: state.bikeType,
+      onProgress: (ratio, cur, total) => {
+        const pct = Math.round(ratio * 100);
+        if (progBar) progBar.style.width = `${pct}%`;
+        if (progPct) progPct.textContent = `${pct}%`;
+        if (progTxt) progTxt.textContent = `Analyzing recorded frame ${cur}/${total} on-device…`;
+      }
+    });
+    if (progWrap) progWrap.classList.add('vf-hidden');
+    activateDynamicClip(
+      clip,
+      `Solo 6s recording analyzed (${clip.frames.length} frames) — auto-jumped to BDC (6 o'clock).`
+    );
+  } catch (err) {
+    if (progWrap) progWrap.classList.add('vf-hidden');
+    showToast(err && err.message ? err.message : 'Could not analyze recorded frames.', 'error');
+  }
+}
+
 function updateComparePrevButton() {
   const btn = document.getElementById('compare-prev-btn');
   if (!btn || !historyCtrl) return;
@@ -1320,6 +1350,7 @@ async function boot() {
     {
       onCapture: ({ image }) => ingestRealPhoto(image),
       onVideoCapture: (blob) => handleVideoUpload(blob),
+      onVideoFramesCapture: (payload) => handleLiveVideoFrames(payload),
       onTimerChange: (sec) => storage.savePreferences({ timerSec: sec })
     }
   );

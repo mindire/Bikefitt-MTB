@@ -184,64 +184,80 @@ export function createCameraController(elements, callbacks = {}) {
   }
 
   function startVideoRecording(recordSec = 6) {
-    if (!stream || typeof MediaRecorder === 'undefined') {
+    if (!stream || !video) {
       if (errorEl) {
-        errorEl.textContent = 'In-app video recording is not supported on this browser. Use "Upload / Record 5–10s Video" instead.';
+        errorEl.textContent = 'Camera stream is not ready. Try closing and reopening the camera.';
         errorEl.classList.remove('vf-hidden');
       }
       return;
     }
-    const chunks = [];
-    const mimeCandidates = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
-    const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) || '';
-    try {
-      mediaRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-    } catch (_) {
-      mediaRecorder = new MediaRecorder(stream);
-    }
 
-    mediaRecorder.ondataavailable = (e) => {
-      if (e.data && e.data.size > 0) chunks.push(e.data);
-    };
-    mediaRecorder.onstop = () => {
-      const blob = new Blob(chunks, { type: mimeType || 'video/webm' });
-      playBeep(1320, 200);
-      close();
-      if (callbacks.onVideoCapture && blob.size > 0) {
-        callbacks.onVideoCapture(blob);
-      }
-    };
+    const fps = 10;
+    const totalTarget = recordSec * fps;
+    const capturedFrames = [];
+    const vw = video.videoWidth || 640;
+    const vh = video.videoHeight || 480;
+    const scale = Math.min(1, 720 / Math.max(vw, vh));
+    const cw = Math.max(2, Math.round(vw * scale));
+    const ch = Math.max(2, Math.round(vh * scale));
 
     playBeep(1040, 140);
-    mediaRecorder.start(250);
-    let left = recordSec;
+    let elapsedMs = 0;
+    const stepMs = Math.round(1000 / fps);
+
     if (countdownEl) {
-      countdownEl.textContent = `REC ${left}s`;
+      countdownEl.textContent = `REC ${recordSec}s`;
       countdownEl.classList.remove('vf-hidden');
     }
     if (startBtn) {
       startBtn.textContent = 'Stop Recording';
       startBtn.dataset.counting = 'true';
     }
-    countdownId = setInterval(() => {
-      left -= 1;
-      if (left <= 0) {
+
+    const finishRecording = () => {
+      if (countdownId !== null) {
         clearInterval(countdownId);
         countdownId = null;
-        if (mediaRecorder && mediaRecorder.state === 'recording') {
-          mediaRecorder.stop();
-        }
-      } else if (countdownEl) {
-        countdownEl.textContent = `REC ${left}s`;
       }
-    }, 1000);
+      playBeep(1320, 200);
+      close();
+      if (callbacks.onVideoFramesCapture && capturedFrames.length >= 3) {
+        callbacks.onVideoFramesCapture({
+          frames: capturedFrames,
+          width: cw,
+          height: ch,
+          fps
+        });
+      }
+    };
+
+    mediaRecorder = { state: 'recording', stop: finishRecording };
+
+    countdownId = setInterval(() => {
+      if (!stream || !video) {
+        finishRecording();
+        return;
+      }
+      const c = document.createElement('canvas');
+      c.width = cw;
+      c.height = ch;
+      c.getContext('2d').drawImage(video, 0, 0, cw, ch);
+      capturedFrames.push({ timeSec: elapsedMs / 1000, image: c });
+
+      elapsedMs += stepMs;
+      const secsLeft = Math.max(0, Math.ceil((recordSec * 1000 - elapsedMs) / 1000));
+      if (countdownEl) {
+        countdownEl.textContent = `REC ${secsLeft}s`;
+      }
+      if (capturedFrames.length >= totalTarget || elapsedMs >= recordSec * 1000) {
+        finishRecording();
+      }
+    }, stepMs);
   }
 
   function startOrCancelCountdown() {
     if (!stream) return;
     if (mediaRecorder && mediaRecorder.state === 'recording') {
-      clearInterval(countdownId);
-      countdownId = null;
       mediaRecorder.stop();
       return;
     }
@@ -289,6 +305,13 @@ export function createCameraController(elements, callbacks = {}) {
         mode === 'video'
           ? 'Self-Timer Video Recorder (6s Clip)'
           : 'Self-Timer Side-Profile Camera';
+    }
+    const overlayText = document.getElementById('camera-overlay-hint');
+    if (overlayText) {
+      overlayText.textContent =
+        mode === 'video'
+          ? 'Align wheels level · Pedal smoothly for 6s after beep'
+          : "Align wheels level · Camera-side crank at 6 o'clock (BDC)";
     }
     cancelCountdown();
     updateTimerButtons();
