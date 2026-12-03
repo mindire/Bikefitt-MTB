@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>VeloFit — Photo Bike Fitter (Road &amp; MTB)</title>
+  <meta name="description" content="Evidence-based on-device AI photo bike fitting for Road and Mountain bikes with Metric/Imperial adjustments, pain prevention, and Before/After fit history." />
+  <link rel="manifest" href="./manifest.json" />
+  <meta name="theme-color" content="#0284c7" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="VeloFit" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-180.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <div class="vf-shell">
+    <!-- Sticky Header -->
+    <header class="vf-header">
+      <div class="vf-header-inner">
+        <div class="vf-brand">
+          <div class="vf-brand-badge" aria-hidden="true">VF</div>
+          <div class="vf-truncate">
+            <h1 class="vf-brand-title">VeloFit</h1>
+            <p class="vf-brand-subtitle">On-Device AI Bike Fit · Road &amp; MTB</p>
+          </div>
+        </div>
+
+        <!-- Global Metric / Imperial Toggle -->
+        <div class="vf-unit-toggle" role="group" aria-label="Measurement unit system">
+          <button
+            id="btn-metric"
+            data-testid="unit-metric"
+            type="button"
+            class="vf-unit-btn active"
+            aria-pressed="true"
+          >
+            Metric (mm)
+          </button>
+          <button
+            id="btn-imperial"
+            data-testid="unit-imperial"
+            type="button"
+            class="vf-unit-btn"
+            aria-pressed="false"
+          >
+            Imperial (in)
+          </button>
+        </div>
+      </div>
+
+      <!-- Primary Tab Bar -->
+      <nav class="vf-nav vf-no-scrollbar" role="tablist" aria-label="Main sections">
+        <button id="tab-fit" data-testid="tab-fit" type="button" role="tab" aria-selected="true" class="vf-nav-tab active">
+          Photo Fit
+        </button>
+        <button id="tab-history" data-testid="tab-history" type="button" role="tab" aria-selected="false" class="vf-nav-tab">
+          Bikes &amp; History
+        </button>
+        <button id="tab-pain" data-testid="tab-pain" type="button" role="tab" aria-selected="false" class="vf-nav-tab">
+          Pain Finder
+        </button>
+        <button id="tab-calc" data-testid="tab-calc" type="button" role="tab" aria-selected="false" class="vf-nav-tab">
+          Calculator
+        </button>
+      </nav>
+    </header>
+
+    <main class="vf-main">
+      <!-- ==================== TAB 1: PHOTO FIT WIZARD ==================== -->
+      <section id="view-fit" class="vf-section vf-stack-md" role="tabpanel" aria-labelledby="tab-fit">
+        <!-- 3-Step Stepper -->
+        <div class="vf-stepper" role="navigation" aria-label="Fit steps">
+          <button id="step-btn-1" data-testid="step-btn-1" type="button" class="vf-step-btn active" aria-current="step">
+            <span class="vf-step-badge">1</span> Bike &amp; Photo
+          </button>
+          <button id="step-btn-2" data-testid="step-btn-2" type="button" class="vf-step-btn">
+            <span class="vf-step-badge">2</span> Pin Joints
+          </button>
+          <button id="step-btn-3" data-testid="step-btn-3" type="button" class="vf-step-btn">
+            <span class="vf-step-badge">3</span> Fit Plan
+          </button>
+        </div>
+
+        <!-- STEP 1: BIKE & PHOTO -->
+        <div id="step-1" class="vf-stack-md">
+          <div class="vf-card vf-stack-sm">
+            <div class="vf-row-between">
+              <h2 class="vf-card-title">Select Bike &amp; Riding Style</h2>
+              <span class="vf-card-subtitle">Sets clinical targets</span>
+            </div>
+
+            <!-- Active Bike Bar -->
+            <div class="vf-active-bike-bar">
+              <label for="active-bike-select" class="vf-label">Active Bike</label>
+              <select id="active-bike-select" data-testid="active-bike-select" class="vf-select">
+                <option value="">No saved bike (quick fit)</option>
+              </select>
+            </div>
+
+            <!-- 4 Discipline Profile Cards -->
+            <div id="bike-type-grid" class="vf-profile-grid"></div>
+
+            <!-- Synced Inseam Calibration -->
+            <div class="vf-inseam-row">
+              <label for="step1-inseam-input" class="vf-label">
+                Inseam (<span class="unit-cm-in">cm</span>) — calibrates saddle adjustment
+              </label>
+              <div class="vf-row">
+                <input
+                  id="step1-inseam-input"
+                  data-testid="step1-inseam-input"
+                  type="number"
+                  step="0.5"
+                  min="20"
+                  max="120"
+                  class="vf-input vf-mono vf-tabular"
+                  style="width:6.2rem;"
+                />
+                <span id="step1-inseam-hint" data-testid="step1-inseam-hint" class="vf-inseam-hint vf-mono vf-tabular"></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Photo Capture Card -->
+          <div class="vf-card vf-stack-sm">
+            <div class="vf-row-between">
+              <h2 class="vf-card-title">Take or Upload Side-View Photo</h2>
+              <span class="vf-card-subtitle">Crank at 6 o'clock</span>
+            </div>
+
+            <div class="vf-photo-actions">
+              <label class="vf-btn vf-btn--primary vf-file-btn">
+                <span>Take Photo (Friend / Camera)</span>
+                <input
+                  id="camera-input"
+                  data-testid="camera-input"
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  class="vf-sr-only"
+                />
+              </label>
+
+              <label class="vf-btn vf-btn--secondary vf-file-btn">
+                <span>Upload from Gallery</span>
+                <input
+                  id="gallery-input"
+                  data-testid="gallery-input"
+                  type="file"
+                  accept="image/*"
+                  class="vf-sr-only"
+                />
+              </label>
+            </div>
+
+            <div class="vf-timer-cta">
+              <span class="vf-card-subtitle">Fitting yourself solo?</span>
+              <button id="open-timer-btn" data-testid="open-timer-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">
+                Open 5s / 10s / 15s Self-Timer Camera
+              </button>
+            </div>
+
+            <!-- Built-In Calibrated Demos -->
+            <div class="vf-demo-grid">
+              <button id="demo-road-btn" data-testid="demo-road-btn" type="button" class="vf-demo-card">
+                <strong>Try Road Bike Demo</strong>
+                <span class="vf-card-subtitle">Simulated low saddle + long reach</span>
+              </button>
+              <button id="demo-mtb-btn" data-testid="demo-mtb-btn" type="button" class="vf-demo-card">
+                <strong>Try MTB Trail Demo</strong>
+                <span class="vf-card-subtitle">Simulated high saddle + locked elbows</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 3-Rule Photo Protocol -->
+          <div class="vf-card vf-stack-sm">
+            <h3 class="vf-card-title">3 Rules for an Accurate Fit Photo</h3>
+            <div id="photo-protocol-grid" class="vf-protocol-grid"></div>
+          </div>
+        </div>
+
+        <!-- STEP 2: PIN JOINTS & AI AUTO-DETECT -->
+        <div id="step-2" class="vf-stack-sm vf-hidden">
+          <div class="vf-card vf-stack-sm">
+            <!-- AI Auto-Detect Status Banner -->
+            <div
+              id="ai-status-banner"
+              data-testid="ai-status-banner"
+              data-ai-state="IDLE"
+              class="vf-ai-banner"
+              aria-live="polite"
+            >
+              <div class="vf-row-between vf-wrap">
+                <div class="vf-row" style="min-width:0;">
+                  <span id="ai-status-dot" class="vf-ai-dot"></span>
+                  <span id="ai-status-text" class="vf-card-title" style="font-size:0.84rem;">Ready for on-device AI joint detection</span>
+                </div>
+                <button id="ai-detect-btn" data-testid="ai-detect-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">
+                  Re-run AI
+                </button>
+              </div>
+              <div id="ai-progress-wrap" class="vf-progress vf-hidden">
+                <div id="ai-progress-bar" class="vf-progress-bar" style="width:0%"></div>
+              </div>
+              <ul id="ai-hints-list" class="vf-ai-hints vf-hidden"></ul>
+            </div>
+
+            <!-- Editor Toolbar -->
+            <div class="vf-editor-toolbar">
+              <button id="toggle-facing-btn" data-testid="toggle-facing-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">
+                Facing: Right →
+              </button>
+              <button id="undo-pin-btn" data-testid="undo-pin-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" disabled>
+                Undo
+              </button>
+              <button id="reset-pins-btn" data-testid="reset-pins-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">
+                Reset Pins
+              </button>
+            </div>
+
+            <!-- Aspect-Preserving Interactive Canvas -->
+            <div class="vf-canvas-stage">
+              <canvas
+                id="fit-canvas"
+                data-testid="fit-canvas"
+                class="vf-canvas"
+                tabindex="0"
+                aria-label="Interactive bike fit joint pin editor"
+              ></canvas>
+            </div>
+
+            <!-- Pin Selector Chips + Bony Cue + Micro-Nudge D-Pad -->
+            <div class="vf-editor-layout">
+              <div class="vf-stack-sm" style="flex:1;min-width:0;">
+                <div id="pin-chips" class="vf-pin-chips" role="group" aria-label="Select joint pin"></div>
+                <div id="bony-landmark-cue" data-testid="bony-landmark-cue" class="vf-landmark-cue"></div>
+              </div>
+
+              <div class="vf-nudge-panel" aria-label="Fine-tune selected pin">
+                <div class="vf-dpad">
+                  <button id="nudge-up" data-testid="nudge-up" type="button" class="vf-btn vf-btn--secondary vf-btn--sm vf-dpad-up" aria-label="Nudge pin up">↑</button>
+                  <button id="nudge-left" data-testid="nudge-left" type="button" class="vf-btn vf-btn--secondary vf-btn--sm vf-dpad-left" aria-label="Nudge pin left">←</button>
+                  <span class="vf-dpad-center" aria-hidden="true">•</span>
+                  <button id="nudge-right" data-testid="nudge-right" type="button" class="vf-btn vf-btn--secondary vf-btn--sm vf-dpad-right" aria-label="Nudge pin right">→</button>
+                  <button id="nudge-down" data-testid="nudge-down" type="button" class="vf-btn vf-btn--secondary vf-btn--sm vf-dpad-down" aria-label="Nudge pin down">↓</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Live 5-Angle Readouts -->
+            <div id="live-angles-grid" class="vf-live-angles"></div>
+
+            <!-- Step 2 Footer Actions -->
+            <div class="vf-action-bar">
+              <button id="back-step1-btn" type="button" class="vf-btn vf-btn--secondary">← Change Photo</button>
+              <button id="analyze-fit-btn" data-testid="analyze-fit-btn" type="button" class="vf-btn vf-btn--primary">
+                Analyze Fit &amp; Pain Risks →
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- STEP 3: FIT PLAN & PAIN PREVENTION -->
+        <div id="step-3" class="vf-stack-md vf-hidden">
+          <!-- Score Summary Card -->
+          <div class="vf-card vf-score-card">
+            <div class="vf-row" style="gap:1rem;min-width:0;flex:1;">
+              <div class="vf-score-ring-wrap">
+                <svg class="vf-score-svg" viewBox="0 0 64 64" aria-hidden="true">
+                  <circle class="vf-score-track" cx="32" cy="32" r="26"></circle>
+                  <circle id="score-ring" class="vf-score-arc" cx="32" cy="32" r="26" stroke-dasharray="163.36" stroke-dashoffset="163.36"></circle>
+                </svg>
+                <span id="fit-score-value" data-testid="fit-score-value" class="vf-score-value vf-mono vf-tabular">--</span>
+              </div>
+              <div class="vf-stack-sm" style="min-width:0;">
+                <div id="report-bike-label" class="vf-card-subtitle">Road — Endurance</div>
+                <h2 id="fit-score-headline" data-testid="fit-score-headline" class="vf-card-title">Fit Analysis Ready</h2>
+                <div class="vf-card-subtitle">Adjustments ordered ground-up (saddle first, then cockpit).</div>
+              </div>
+            </div>
+
+            <div class="vf-row vf-wrap">
+              <button id="save-fit-btn" data-testid="save-fit-btn" type="button" class="vf-btn vf-btn--primary vf-btn--sm">
+                Save Fit
+              </button>
+              <button id="compare-prev-btn" data-testid="compare-prev-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm vf-hidden">
+                Compare Previous
+              </button>
+              <button id="copy-report-btn" data-testid="copy-report-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">
+                Copy Summary
+              </button>
+              <button id="edit-pins-btn" data-testid="edit-pins-btn" type="button" class="vf-btn vf-btn--ghost vf-btn--sm">
+                Edit Pins
+              </button>
+            </div>
+          </div>
+
+          <!-- Angle Bars + Static vs Dynamic Clinical Note -->
+          <div class="vf-card vf-stack-sm">
+            <h3 class="vf-card-title">Biomechanical Angle Check</h3>
+            <div id="angle-bars-list" class="vf-angle-bars"></div>
+            <p id="static-dynamic-note" data-testid="static-dynamic-note" class="vf-clinical-note"></p>
+          </div>
+
+          <!-- Prioritized Adjustments & Pain Prevention Cards -->
+          <div class="vf-stack-sm">
+            <div class="vf-row-between">
+              <h3 class="vf-card-title">Step-by-Step Adjustments &amp; Pain Prevention</h3>
+              <span class="vf-card-subtitle">Tap any pain badge to learn more</span>
+            </div>
+            <div id="recommendations-list" data-testid="recommendations-list" class="vf-rec-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: BIKES & HISTORY ==================== -->
+      <section id="view-history" class="vf-section vf-stack-md vf-hidden" role="tabpanel" aria-labelledby="tab-history">
+        <div class="vf-card vf-stack-sm">
+          <div class="vf-row-between vf-wrap">
+            <div>
+              <h2 class="vf-card-title">My Bike Garage</h2>
+              <p class="vf-card-subtitle">Save multiple Road &amp; MTB setups and compare Before/After fits.</p>
+            </div>
+            <div class="vf-garage-toolbar">
+              <button id="add-bike-btn" data-testid="add-bike-btn" type="button" class="vf-btn vf-btn--primary vf-btn--sm">
+                + Add Bike
+              </button>
+              <button id="load-sample-history-btn" data-testid="load-sample-history-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">
+                Load Sample Before/After
+              </button>
+            </div>
+          </div>
+
+          <!-- Inline Add Bike Form (No prompt dialogs) -->
+          <div id="add-bike-form" class="vf-card vf-stack-sm vf-hidden" style="background:var(--vf-surface-alt);">
+            <div class="vf-row vf-wrap">
+              <div class="vf-field" style="flex:1;min-width:160px;">
+                <label for="garage-new-bike-name" class="vf-label">Bike Name</label>
+                <input id="garage-new-bike-name" type="text" class="vf-input" placeholder="e.g. Canyon Endurace / Trek Fuel" />
+              </div>
+              <div class="vf-field" style="min-width:160px;">
+                <label for="garage-new-bike-type" class="vf-label">Discipline</label>
+                <select id="garage-new-bike-type" class="vf-select">
+                  <option value="road_endurance">Road — Endurance</option>
+                  <option value="road_race">Road — Race / Aero</option>
+                  <option value="mtb_xc">MTB — Cross-Country (XC)</option>
+                  <option value="mtb_trail">MTB — Trail / Enduro</option>
+                </select>
+              </div>
+            </div>
+            <div class="vf-row">
+              <button id="confirm-add-bike-btn" type="button" class="vf-btn vf-btn--primary vf-btn--sm">Save Bike</button>
+              <button id="cancel-add-bike-btn" type="button" class="vf-btn vf-btn--ghost vf-btn--sm">Cancel</button>
+            </div>
+          </div>
+
+          <div id="bike-list" data-testid="bike-list" class="vf-bike-list"></div>
+
+          <!-- Backup & Storage Meter -->
+          <div class="vf-backup-bar">
+            <span id="storage-meter" class="vf-storage-meter"></span>
+            <div class="vf-row vf-wrap">
+              <button id="export-backup-btn" data-testid="export-backup-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">
+                Export JSON Backup
+              </button>
+              <label class="vf-btn vf-btn--secondary vf-btn--sm vf-file-btn">
+                <span>Import JSON Backup</span>
+                <input
+                  id="import-backup-input"
+                  data-testid="import-backup-input"
+                  type="file"
+                  accept="application/json,.json"
+                  class="vf-sr-only"
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Before / After Comparison Panel -->
+        <div id="compare-panel" data-testid="compare-panel" class="vf-card vf-compare-panel vf-stack-md vf-hidden">
+          <div class="vf-row-between vf-wrap">
+            <div>
+              <h3 class="vf-card-title">Before vs. After Comparison</h3>
+              <p class="vf-card-subtitle">Track angle improvements, setup deltas, and resolved pain risks.</p>
+            </div>
+            <div class="vf-compare-mode-toggle" role="group" aria-label="Comparison view mode">
+              <button id="compare-mode-side" data-testid="compare-mode-side" type="button" class="vf-btn vf-btn--secondary vf-btn--sm active" aria-pressed="true">
+                Side-by-Side
+              </button>
+              <button id="compare-mode-overlay" data-testid="compare-mode-overlay" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" aria-pressed="false">
+                Ghost Overlay
+              </button>
+            </div>
+          </div>
+
+          <!-- Session Pickers + Swap -->
+          <div class="vf-compare-selectors">
+            <div class="vf-field">
+              <label for="compare-before-select" class="vf-label">Before Session</label>
+              <select id="compare-before-select" data-testid="compare-before-select" class="vf-select"></select>
+            </div>
+            <button id="compare-swap-btn" data-testid="compare-swap-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" aria-label="Swap before and after sessions">
+              ⇄ Swap
+            </button>
+            <div class="vf-field">
+              <label for="compare-after-select" class="vf-label">After Session</label>
+              <select id="compare-after-select" data-testid="compare-after-select" class="vf-select"></select>
+            </div>
+          </div>
+
+          <!-- Visual Comparison Stage -->
+          <div id="compare-side-grid" class="vf-compare-side-grid">
+            <div class="vf-compare-canvas-box">
+              <div class="vf-card-subtitle">Before (Amber Skeleton)</div>
+              <canvas id="compare-before-canvas" class="vf-canvas" style="height:220px;"></canvas>
+            </div>
+            <div class="vf-compare-canvas-box">
+              <div class="vf-card-subtitle">After (Green Skeleton)</div>
+              <canvas id="compare-after-canvas" class="vf-canvas" style="height:220px;"></canvas>
+            </div>
+          </div>
+
+          <div id="compare-overlay-stage" class="vf-compare-overlay-stage vf-stack-sm vf-hidden">
+            <div class="vf-overlay-legend">
+              <span class="vf-badge vf-badge--warning">Before (Dashed Amber)</span>
+              <span class="vf-badge vf-badge--success">After (Solid Green)</span>
+            </div>
+            <canvas id="compare-overlay-canvas" class="vf-canvas" style="height:300px;"></canvas>
+            <div class="vf-opacity-control">
+              <label for="compare-opacity-slider" class="vf-label">After Photo Opacity</label>
+              <input id="compare-opacity-slider" data-testid="compare-opacity-slider" type="range" min="0" max="100" value="55" class="vf-range" />
+              <span id="compare-opacity-value" class="vf-mono vf-tabular">55%</span>
+            </div>
+          </div>
+
+          <!-- Score Delta Banner -->
+          <div id="compare-score-delta" data-testid="compare-score-delta" class="vf-score-delta-banner"></div>
+
+          <!-- Angle & Setup Delta Table -->
+          <div id="compare-angle-deltas" data-testid="compare-angle-deltas" class="vf-delta-table-wrap"></div>
+
+          <!-- Pain-Risk Resolution Tracker -->
+          <div class="vf-pain-resolution-grid">
+            <div id="compare-pain-resolved" data-testid="compare-pain-resolved" class="vf-pain-res-group vf-pain-res-group--resolved"></div>
+            <div id="compare-pain-remaining" data-testid="compare-pain-remaining" class="vf-pain-res-group vf-pain-res-group--remaining"></div>
+            <div id="compare-pain-new" data-testid="compare-pain-new" class="vf-pain-res-group vf-pain-res-group--new"></div>
+          </div>
+        </div>
+
+        <!-- Session Timeline -->
+        <div class="vf-card vf-stack-sm">
+          <h3 class="vf-card-title">Saved Fit Timeline</h3>
+          <div id="session-list" data-testid="session-list" class="vf-session-list"></div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: PAIN & ACHE FINDER ==================== -->
+      <section id="view-pain" class="vf-section vf-stack-md vf-hidden" role="tabpanel" aria-labelledby="tab-pain">
+        <div class="vf-card vf-stack-sm">
+          <div>
+            <h2 class="vf-card-title">Pinpoint Your Cycling Ache or Pain</h2>
+            <p class="vf-card-subtitle">Select any of the 9 body zones to see exact bike-fit causes and adjustments.</p>
+          </div>
+          <div id="pain-chips" class="vf-pain-chips" role="group" aria-label="Cycling pain zones"></div>
+        </div>
+
+        <div id="pain-detail-card" data-testid="pain-detail-card" class="vf-card vf-pain-detail vf-stack-md"></div>
+      </section>
+
+      <!-- ==================== TAB 4: BASELINE CALCULATOR ==================== -->
+      <section id="view-calc" class="vf-section vf-stack-md vf-hidden" role="tabpanel" aria-labelledby="tab-calc">
+        <div class="vf-card vf-stack-md">
+          <div>
+            <h2 class="vf-card-title">Baseline Bike Setup Calculator</h2>
+            <p class="vf-card-subtitle">Enter your barefoot inseam and shoulder width for evidence-based starting dimensions.</p>
+          </div>
+
+          <div class="vf-calc-inputs">
+            <div class="vf-field">
+              <label for="calc-inseam-input" class="vf-label">
+                Barefoot Inseam (<span class="unit-cm-in">cm</span>)
+              </label>
+              <input
+                id="calc-inseam-input"
+                data-testid="calc-inseam-input"
+                type="number"
+                step="0.5"
+                min="20"
+                max="120"
+                class="vf-input vf-mono vf-tabular"
+              />
+              <span class="vf-card-subtitle">Book firmly between legs against wall, floor to spine.</span>
+            </div>
+
+            <div class="vf-field">
+              <label for="calc-shoulder-input" class="vf-label">
+                Shoulder Width (<span class="unit-cm-in">cm</span>)
+              </label>
+              <input
+                id="calc-shoulder-input"
+                data-testid="calc-shoulder-input"
+                type="number"
+                step="0.5"
+                min="10"
+                max="65"
+                class="vf-input vf-mono vf-tabular"
+              />
+              <span class="vf-card-subtitle">Outer acromion bone to outer acromion bone.</span>
+            </div>
+          </div>
+
+          <div class="vf-calc-results">
+            <div id="calc-lemond" data-testid="calc-lemond" class="vf-calc-card"></div>
+            <div id="calc-109" data-testid="calc-109" class="vf-calc-card"></div>
+            <div id="calc-crank" data-testid="calc-crank" class="vf-calc-card"></div>
+            <div id="calc-bars" data-testid="calc-bars" class="vf-calc-card"></div>
+            <div id="calc-stem" data-testid="calc-stem" class="vf-calc-card"></div>
+            <div id="calc-frame" data-testid="calc-frame" class="vf-calc-card"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ==================== SAVE FIT SESSION MODAL ==================== -->
+  <div
+    id="save-fit-modal"
+    data-testid="save-fit-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="save-fit-title"
+    aria-hidden="true"
+    class="vf-modal-backdrop vf-hidden"
+  >
+    <div class="vf-modal vf-stack-md">
+      <div class="vf-row-between">
+        <h3 id="save-fit-title" class="vf-card-title">Save Fit to Bike History</h3>
+        <button id="cancel-save-fit-btn" type="button" class="vf-btn vf-btn--ghost vf-btn--sm" aria-label="Close modal">✕</button>
+      </div>
+
+      <div class="vf-stack-sm">
+        <div class="vf-field">
+          <label for="save-bike-select" class="vf-label">Bike</label>
+          <select id="save-bike-select" data-testid="save-bike-select" class="vf-select"></select>
+        </div>
+
+        <div id="save-new-bike-wrap" class="vf-field">
+          <label for="save-new-bike-name" class="vf-label">New Bike Name</label>
+          <input id="save-new-bike-name" data-testid="save-new-bike-name" type="text" class="vf-input" placeholder="e.g. Specialized Roubaix" />
+        </div>
+
+        <div class="vf-row vf-wrap">
+          <div class="vf-field" style="flex:1;min-width:140px;">
+            <label for="save-session-label" class="vf-label">Session Label</label>
+            <input id="save-session-label" data-testid="save-session-label" type="text" class="vf-input" placeholder="e.g. Baseline Fit" />
+          </div>
+          <div class="vf-field" style="min-width:120px;">
+            <label for="save-session-tag" class="vf-label">Tag</label>
+            <select id="save-session-tag" data-testid="save-session-tag" class="vf-select">
+              <option value="before">Before</option>
+              <option value="after">After</option>
+              <option value="check">Check-In</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="vf-field">
+          <label for="save-saddle-height" class="vf-label">
+            Measured Saddle Height (<span class="unit-mm-in">mm</span>, optional)
+          </label>
+          <input id="save-saddle-height" data-testid="save-saddle-height" type="number" step="0.1" class="vf-input vf-mono vf-tabular" placeholder="e.g. 724" />
+        </div>
+
+        <div class="vf-field">
+          <label for="save-session-notes" class="vf-label">Notes (optional)</label>
+          <textarea id="save-session-notes" data-testid="save-session-notes" rows="2" class="vf-textarea" placeholder="e.g. Raised saddle 10 mm, swapped 90 mm stem"></textarea>
+        </div>
+      </div>
+
+      <div class="vf-row-between">
+        <button id="close-save-fit-btn" type="button" class="vf-btn vf-btn--secondary">Cancel</button>
+        <button id="confirm-save-fit-btn" data-testid="confirm-save-fit-btn" type="button" class="vf-btn vf-btn--primary">
+          Save Fit Session
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== SELF-TIMER CAMERA MODAL ==================== -->
+  <div
+    id="camera-modal"
+    data-testid="camera-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="camera-modal-title"
+    aria-hidden="true"
+    class="vf-modal-backdrop vf-hidden"
+  >
+    <div class="vf-modal vf-camera-modal vf-stack-sm">
+      <div class="vf-row-between">
+        <h3 id="camera-modal-title" class="vf-card-title">Self-Timer Side-Profile Camera</h3>
+        <button id="camera-close-btn" data-testid="camera-close-btn" type="button" class="vf-btn vf-btn--ghost vf-btn--sm">
+          Close ✕
+        </button>
+      </div>
+
+      <div class="vf-camera-stage">
+        <video id="camera-video" class="vf-camera-video" autoplay playsinline muted></video>
+        <!-- Framing & Horizon Level Overlay -->
+        <svg class="vf-camera-overlay" viewBox="0 0 400 300" preserveAspectRatio="none" aria-hidden="true">
+          <line x1="0" y1="150" x2="400" y2="150" stroke="rgba(56,189,248,0.65)" stroke-width="1.5" stroke-dasharray="8 6" />
+          <circle cx="115" cy="210" r="46" fill="none" stroke="rgba(255,255,255,0.35)" stroke-width="2" stroke-dasharray="6 4" />
+          <circle cx="285" cy="210" r="46" fill="none" stroke="rgba(255,255,255,0.35)" stroke-width="2" stroke-dasharray="6 4" />
+          <line x1="200" y1="210" x2="200" y2="255" stroke="rgba(34,197,94,0.8)" stroke-width="2.5" />
+          <text x="200" y="285" fill="rgba(255,255,255,0.85)" font-size="11" text-anchor="middle" font-family="system-ui,sans-serif">
+            Align wheels level · Camera-side crank at 6 o'clock (BDC)
+          </text>
+        </svg>
+        <div id="camera-countdown" class="vf-camera-countdown vf-hidden"></div>
+        <div id="camera-error" class="vf-clinical-note vf-hidden" style="position:absolute;inset:1rem;background:rgba(15,23,42,0.92);color:#f8fafc;text-align:center;"></div>
+      </div>
+
+      <div class="vf-camera-controls">
+        <div class="vf-row vf-wrap">
+          <button id="camera-flip-btn" data-testid="camera-flip-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">
+            Rear Cam ↻
+          </button>
+          <button id="camera-beep-toggle" data-testid="camera-beep-toggle" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" aria-pressed="true">
+            Sound: On
+          </button>
+        </div>
+
+        <div class="vf-timer-pills" role="group" aria-label="Self-timer seconds">
+          <button id="timer-5s" data-testid="timer-5s" type="button" class="vf-btn vf-btn--secondary vf-btn--sm active" aria-pressed="true">5s</button>
+          <button id="timer-10s" data-testid="timer-10s" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" aria-pressed="false">10s</button>
+          <button id="timer-15s" data-testid="timer-15s" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" aria-pressed="false">15s</button>
+        </div>
+
+        <button id="camera-start-btn" data-testid="camera-start-btn" type="button" class="vf-btn vf-btn--primary vf-btn--sm">
+          Start 5s Timer
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Region -->
+  <div id="toast-region" class="vf-toast-region" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

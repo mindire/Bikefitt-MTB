@@ -1,0 +1,261 @@
+/**
+ * VeloFit v2.0 — Self-Timer Camera Modal Controller
+ *
+ * Features:
+ * - Front / rear camera flip (facingMode: 'environment' <-> 'user')
+ * - 5s / 10s / 15s countdown timer + Cancel
+ * - Synthesized Web Audio countdown beeps + mute toggle
+ * - Horizon level & bike silhouette framing overlay + BDC crank reminder
+ * - readyState >= 2 frame capture guard & strict MediaStreamTrack cleanup
+ */
+
+export function createCameraController(elements, callbacks = {}) {
+  const {
+    modal,
+    video,
+    countdownEl,
+    errorEl,
+    flipBtn,
+    beepBtn,
+    startBtn,
+    closeBtn,
+    timerBtns
+  } = elements;
+
+  let stream = null;
+  let facingMode = 'environment';
+  let timerSec = 5;
+  let beepsEnabled = true;
+  let countdownId = null;
+  let audioCtx = null;
+
+  function playBeep(freq = 880, durationMs = 110) {
+    if (!beepsEnabled) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!audioCtx) audioCtx = new AC();
+      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.value = 0.08;
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      setTimeout(() => {
+        try {
+          osc.stop();
+        } catch (_) {}
+      }, durationMs);
+    } catch (_) {
+      // Audio is non-critical
+    }
+  }
+
+  function stopTracks() {
+    if (stream) {
+      try {
+        stream.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch (_) {}
+        });
+      } catch (_) {}
+      stream = null;
+    }
+    if (video) {
+      video.srcObject = null;
+    }
+  }
+
+  function cancelCountdown() {
+    if (countdownId !== null) {
+      clearInterval(countdownId);
+      countdownId = null;
+    }
+    if (countdownEl) {
+      countdownEl.classList.add('vf-hidden');
+      countdownEl.textContent = '';
+    }
+    if (startBtn) {
+      startBtn.textContent = `Start ${timerSec}s Timer`;
+      startBtn.dataset.counting = 'false';
+    }
+  }
+
+  function updateTimerButtons() {
+    for (const [secStr, btn] of Object.entries(timerBtns)) {
+      if (!btn) continue;
+      const active = Number(secStr) === timerSec;
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      btn.classList.toggle('active', active);
+    }
+    if (startBtn && startBtn.dataset.counting !== 'true') {
+      startBtn.textContent = `Start ${timerSec}s Timer`;
+    }
+  }
+
+  function updateBeepButton() {
+    if (!beepBtn) return;
+    beepBtn.setAttribute('aria-pressed', beepsEnabled ? 'true' : 'false');
+    beepBtn.textContent = beepsEnabled ? 'Sound: On' : 'Sound: Muted';
+  }
+
+  async function startStream() {
+    stopTracks();
+    if (errorEl) {
+      errorEl.classList.add('vf-hidden');
+      errorEl.textContent = '';
+    }
+    if (startBtn) startBtn.disabled = true;
+
+    try {
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+        throw new Error(
+          'Live camera is not available in this browser context. Use "Take Photo" or "Upload from Gallery" instead.'
+        );
+      }
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode,
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
+        },
+        audio: false
+      });
+      video.srcObject = stream;
+      try {
+        await video.play();
+      } catch (_) {}
+      if (startBtn) startBtn.disabled = false;
+      if (flipBtn) {
+        flipBtn.textContent = facingMode === 'environment' ? 'Rear Cam ↻' : 'Front Cam ↻';
+      }
+    } catch (err) {
+      if (errorEl) {
+        errorEl.textContent =
+          err && err.message
+            ? `${err.message} You can still use "Take Photo" or "Upload from Gallery".`
+            : 'Camera access was denied. Use "Take Photo" or "Upload from Gallery" instead.';
+        errorEl.classList.remove('vf-hidden');
+      }
+      if (startBtn) startBtn.disabled = true;
+    }
+  }
+
+  function captureFrame() {
+    if (!video || !stream) return;
+    const vw = video.videoWidth || 640;
+    const vh = video.videoHeight || 480;
+    if (video.readyState < 2 && (!video.videoWidth || !video.videoHeight)) {
+      // Wait briefly if frame not ready yet
+      setTimeout(() => {
+        if (!stream) return;
+        const w2 = video.videoWidth || 640;
+        const h2 = video.videoHeight || 480;
+        finalizeCapture(w2, h2);
+      }, 150);
+      return;
+    }
+    finalizeCapture(vw, vh);
+  }
+
+  function finalizeCapture(w, h) {
+    const snap = document.createElement('canvas');
+    snap.width = w;
+    snap.height = h;
+    const g = snap.getContext('2d');
+    g.drawImage(video, 0, 0, w, h);
+    playBeep(1320, 180);
+    close();
+    if (callbacks.onCapture) {
+      callbacks.onCapture({ image: snap, width: w, height: h });
+    }
+  }
+
+  function startOrCancelCountdown() {
+    if (!stream) return;
+    if (countdownId !== null) {
+      cancelCountdown();
+      return;
+    }
+    let remaining = timerSec;
+    if (countdownEl) {
+      countdownEl.textContent = String(remaining);
+      countdownEl.classList.remove('vf-hidden');
+    }
+    if (startBtn) {
+      startBtn.textContent = 'Cancel Timer';
+      startBtn.dataset.counting = 'true';
+    }
+    playBeep(660, 90);
+
+    countdownId = setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        cancelCountdown();
+        captureFrame();
+      } else {
+        if (countdownEl) countdownEl.textContent = String(remaining);
+        playBeep(remaining <= 2 ? 990 : 660, 90);
+      }
+    }, 1000);
+  }
+
+  function open(initialTimerSec) {
+    if (initialTimerSec && [5, 10, 15].includes(initialTimerSec)) {
+      timerSec = initialTimerSec;
+    }
+    cancelCountdown();
+    updateTimerButtons();
+    updateBeepButton();
+    modal.classList.remove('vf-hidden');
+    modal.setAttribute('aria-hidden', 'false');
+    startStream();
+  }
+
+  function close() {
+    cancelCountdown();
+    stopTracks();
+    modal.classList.add('vf-hidden');
+    modal.setAttribute('aria-hidden', 'true');
+  }
+
+  // Bind controls
+  if (flipBtn) {
+    flipBtn.addEventListener('click', () => {
+      cancelCountdown();
+      facingMode = facingMode === 'environment' ? 'user' : 'environment';
+      startStream();
+    });
+  }
+  if (beepBtn) {
+    beepBtn.addEventListener('click', () => {
+      beepsEnabled = !beepsEnabled;
+      updateBeepButton();
+    });
+  }
+  if (startBtn) {
+    startBtn.addEventListener('click', startOrCancelCountdown);
+  }
+  if (closeBtn) {
+    closeBtn.addEventListener('click', close);
+  }
+  for (const [secStr, btn] of Object.entries(timerBtns)) {
+    if (!btn) continue;
+    btn.addEventListener('click', () => {
+      cancelCountdown();
+      timerSec = Number(secStr);
+      updateTimerButtons();
+      if (callbacks.onTimerChange) callbacks.onTimerChange(timerSec);
+    });
+  }
+
+  return {
+    open,
+    close,
+    isOpen: () => !modal.classList.contains('vf-hidden')
+  };
+}

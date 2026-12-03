@@ -1,0 +1,32 @@
+{
+  "name": "VeloFit — Photo Bike Fitter",
+  "short_name": "VeloFit",
+  "description": "Evidence-based on-device AI photo bike fitting for Road & Mountain bikes with Metric/Imperial adjustments, pain prevention, and Before/After fit history.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b1120",
+  "theme_color": "#0284c7",
+  "categories": ["sports", "health", "fitness"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

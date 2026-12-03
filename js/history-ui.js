@@ -1,0 +1,661 @@
+/**
+ * VeloFit v2.0 — Multi-Bike Garage & Before/After Fit History UI
+ *
+ * Manages:
+ * - Bike Garage CRUD (Add, Select, Delete with cascade)
+ * - Session Timeline per bike (View, Delete)
+ * - 1-Tap Sample Before/After Pair loader
+ * - Side-by-Side & Ghost Skeleton Overlay Comparison with Opacity Slider
+ * - Quantitative Score, 5-Angle, Measurement Deltas (Metric/Imperial reactive)
+ * - Pain-Risk Resolution Tracker (Resolved / Remaining / Newly Flagged)
+ * - Versioned JSON Backup Export & Import (schema-validated)
+ */
+
+import { BIKE_PROFILES, PAIN_BY_ID } from './kb.js';
+import { computeComparison, METRIC_KEYS } from './biomechanics.js';
+import { createSampleBeforeAfterPair } from './demo-generator.js';
+import { formatCm, formatDeltaMm, formatMm } from './units.js';
+import {
+  renderGhostOverlayCanvas,
+  renderSessionSkeletonCanvas
+} from './canvas-editor.js';
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatDateShort(iso) {
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  } catch (_) {
+    return '';
+  }
+}
+
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function loadImgFromDataUrl(dataUrl) {
+  if (!dataUrl) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = dataUrl;
+  });
+}
+
+function signPrefix(val) {
+  if (val > 0) return '+';
+  if (val < 0) return '\u2212';
+  return '';
+}
+
+function formatSignedDeg(delta) {
+  const n = Math.round(delta * 10) / 10;
+  if (Math.abs(n) < 0.05) return '0°';
+  return `${signPrefix(n)}${Math.abs(n).toFixed(1).replace(/\.0$/, '')}°`;
+}
+
+export function createHistoryController({ storage, getUnits, onGarageUpdated, onToast, onOpenPain }) {
+  let bikes = [];
+  let sessions = [];
+  let selectedBikeId = null;
+  let beforeSessionId = null;
+  let afterSessionId = null;
+  let compareMode = 'side'; // 'side' | 'overlay'
+  let overlayOpacity = 0.55;
+  let addBikeFormOpen = false;
+
+  const imgCache = new Map();
+
+  async function getCachedImage(dataUrl) {
+    if (!dataUrl) return null;
+    if (imgCache.has(dataUrl)) return imgCache.get(dataUrl);
+    const img = await loadImgFromDataUrl(dataUrl);
+    if (img) imgCache.set(dataUrl, img);
+    return img;
+  }
+
+  const els = {
+    bikeList: document.getElementById('bike-list'),
+    sessionList: document.getElementById('session-list'),
+    addBikeBtn: document.getElementById('add-bike-btn'),
+    addBikeForm: document.getElementById('add-bike-form'),
+    newBikeName: document.getElementById('garage-new-bike-name'),
+    newBikeType: document.getElementById('garage-new-bike-type'),
+    confirmAddBikeBtn: document.getElementById('confirm-add-bike-btn'),
+    cancelAddBikeBtn: document.getElementById('cancel-add-bike-btn'),
+    loadSampleBtn: document.getElementById('load-sample-history-btn'),
+    exportBtn: document.getElementById('export-backup-btn'),
+    importInput: document.getElementById('import-backup-input'),
+    storageMeter: document.getElementById('storage-meter'),
+    comparePanel: document.getElementById('compare-panel'),
+    beforeSelect: document.getElementById('compare-before-select'),
+    afterSelect: document.getElementById('compare-after-select'),
+    swapBtn: document.getElementById('compare-swap-btn'),
+    modeSideBtn: document.getElementById('compare-mode-side'),
+    modeOverlayBtn: document.getElementById('compare-mode-overlay'),
+    sideGrid: document.getElementById('compare-side-grid'),
+    overlayStage: document.getElementById('compare-overlay-stage'),
+    beforeCanvas: document.getElementById('compare-before-canvas'),
+    afterCanvas: document.getElementById('compare-after-canvas'),
+    overlayCanvas: document.getElementById('compare-overlay-canvas'),
+    opacitySlider: document.getElementById('compare-opacity-slider'),
+    opacityValue: document.getElementById('compare-opacity-value'),
+    scoreDelta: document.getElementById('compare-score-delta'),
+    angleDeltas: document.getElementById('compare-angle-deltas'),
+    painResolved: document.getElementById('compare-pain-resolved'),
+    painRemaining: document.getElementById('compare-pain-remaining'),
+    painNew: document.getElementById('compare-pain-new')
+  };
+
+  function getSessionsForSelectedBike() {
+    if (!selectedBikeId) return [];
+    return sessions
+      .filter((s) => s.bikeId === selectedBikeId)
+      .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+  }
+
+  function ensureCompareSelection(bikeSessions) {
+    if (bikeSessions.length < 2) {
+      beforeSessionId = null;
+      afterSessionId = null;
+      return;
+    }
+    const ids = new Set(bikeSessions.map((s) => s.id));
+    if (!beforeSessionId || !ids.has(beforeSessionId) || !afterSessionId || !ids.has(afterSessionId) || beforeSessionId === afterSessionId) {
+      const beforeTagged = bikeSessions.find((s) => s.tag === 'before');
+      const afterTagged = [...bikeSessions].reverse().find((s) => s.tag === 'after');
+      if (beforeTagged && afterTagged && beforeTagged.id !== afterTagged.id) {
+        beforeSessionId = beforeTagged.id;
+        afterSessionId = afterTagged.id;
+      } else {
+        beforeSessionId = bikeSessions[0].id;
+        afterSessionId = bikeSessions[bikeSessions.length - 1].id;
+      }
+    }
+  }
+
+  async function refresh(preferredBikeId = null) {
+    bikes = await storage.listBikes();
+    sessions = await storage.listSessions();
+
+    if (preferredBikeId && bikes.some((b) => b.id === preferredBikeId)) {
+      selectedBikeId = preferredBikeId;
+    } else if (!selectedBikeId || !bikes.some((b) => b.id === selectedBikeId)) {
+      const prefs = storage.getPreferences();
+      if (prefs.activeBikeId && bikes.some((b) => b.id === prefs.activeBikeId)) {
+        selectedBikeId = prefs.activeBikeId;
+      } else {
+        selectedBikeId = bikes.length > 0 ? bikes[0].id : null;
+      }
+    }
+
+    renderGarage();
+    renderSessions();
+    await renderComparison();
+    await renderStorageMeter();
+
+    if (onGarageUpdated) onGarageUpdated(bikes, sessions, selectedBikeId);
+  }
+
+  async function renderStorageMeter() {
+    if (!els.storageMeter) return;
+    try {
+      const stats = await storage.getStorageStats();
+      els.storageMeter.textContent = `${stats.bikeCount} bike${stats.bikeCount === 1 ? '' : 's'} · ${stats.sessionCount} fit session${stats.sessionCount === 1 ? '' : 's'} · ${formatBytes(stats.estimatedBytes)} (${stats.backend === 'indexeddb' ? 'On-Device DB' : 'Fallback Storage'})`;
+    } catch (_) {
+      els.storageMeter.textContent = `${bikes.length} bikes · ${sessions.length} sessions`;
+    }
+  }
+
+  function renderGarage() {
+    if (!els.bikeList) return;
+    if (bikes.length === 0) {
+      els.bikeList.innerHTML = `
+        <div class="vf-card-subtitle">
+          No bikes saved yet. Save a fit from Step 3, add a bike above, or tap <strong>Load Sample Before/After</strong> to see a full comparison.
+        </div>
+      `;
+      return;
+    }
+
+    const units = getUnits();
+    els.bikeList.innerHTML = bikes
+      .map((bike) => {
+        const count = sessions.filter((s) => s.bikeId === bike.id).length;
+        const prof = BIKE_PROFILES[bike.bikeType] || BIKE_PROFILES.road_endurance;
+        const active = bike.id === selectedBikeId;
+        const inseamText = bike.inseamCm ? ` · Inseam ${formatCm(bike.inseamCm, units)}` : '';
+        return `
+          <div class="vf-bike-card ${active ? 'active' : ''}" data-bike-id="${escapeHtml(bike.id)}">
+            <div class="vf-row-between">
+              <div class="vf-truncate">
+                <div class="vf-card-title vf-truncate">${escapeHtml(bike.name)}</div>
+                <div class="vf-card-subtitle">${escapeHtml(prof.name)} · ${count} session${count === 1 ? '' : 's'}${escapeHtml(inseamText)}</div>
+              </div>
+              <div class="vf-row">
+                ${active ? '<span class="vf-badge vf-badge--accent">Selected</span>' : ''}
+                <button type="button" class="vf-btn vf-btn--ghost vf-btn--sm" data-delete-bike="${escapeHtml(bike.id)}" aria-label="Delete ${escapeHtml(bike.name)}">Delete</button>
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  function localizeLabelUnits(text, units) {
+    if (units !== 'imperial') return String(text || '');
+    return String(text || '').replace(/(\d+(?:\.\d+)?)\s*mm\b/gi, (_, num) =>
+      formatMm(Number(num), 'imperial')
+    );
+  }
+
+  function renderSessions() {
+    if (!els.sessionList) return;
+    const bikeSessions = getSessionsForSelectedBike();
+    if (!selectedBikeId || bikeSessions.length === 0) {
+      els.sessionList.innerHTML = `
+        <div class="vf-card-subtitle">
+          No saved fit sessions for this bike yet. Complete a photo analysis and tap <strong>Save Fit</strong> to track progress over time.
+        </div>
+      `;
+      return;
+    }
+
+    const units = getUnits();
+    const newestFirst = [...bikeSessions].reverse();
+    els.sessionList.innerHTML = newestFirst
+      .map((s) => {
+        const tagBadge =
+          s.tag === 'before'
+            ? 'vf-badge--warning'
+            : s.tag === 'after'
+              ? 'vf-badge--success'
+              : 'vf-badge--muted';
+        const score = typeof s.fitScore === 'number' ? Math.round(s.fitScore) : '--';
+        const saddleMm = s.measurementsMm && typeof s.measurementsMm.saddleHeight === 'number'
+          ? ` · Saddle ${formatMm(s.measurementsMm.saddleHeight, units)}`
+          : '';
+        const thumb = s.thumbnailDataUrl || s.compareImageDataUrl || '';
+        return `
+          <article class="vf-session-card" data-session-id="${escapeHtml(s.id)}">
+            ${thumb ? `<img class="vf-session-thumb" src="${escapeHtml(thumb)}" alt="${escapeHtml(s.label || 'Fit session')}" />` : ''}
+            <div class="vf-stack-sm" style="flex:1;min-width:0;">
+              <div class="vf-row-between">
+                <div class="vf-row vf-wrap">
+                  <strong class="vf-truncate">${escapeHtml(localizeLabelUnits(s.label || 'Fit Session', units))}</strong>
+                  <span class="vf-badge ${tagBadge}">${escapeHtml(String(s.tag || 'check').toUpperCase())}</span>
+                </div>
+                <span class="vf-badge vf-badge--accent vf-mono">Score ${score}</span>
+              </div>
+              <div class="vf-card-subtitle">
+                ${escapeHtml(formatDateShort(s.createdAt))}${escapeHtml(saddleMm)}
+                ${s.metrics ? ` · Knee ${Math.round(s.metrics.kneeFlex)}° · Torso ${Math.round(s.metrics.torso)}° · Shoulder ${Math.round(s.metrics.shoulder)}°` : ''}
+              </div>
+              ${s.notes ? `<div class="vf-card-subtitle">${escapeHtml(localizeLabelUnits(s.notes, units))}</div>` : ''}
+              <div class="vf-row">
+                <button type="button" class="vf-btn vf-btn--ghost vf-btn--sm" data-delete-session="${escapeHtml(s.id)}">Delete</button>
+              </div>
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+  }
+
+  async function renderComparison() {
+    if (!els.comparePanel) return;
+    const bikeSessions = getSessionsForSelectedBike();
+    if (bikeSessions.length < 2) {
+      els.comparePanel.classList.add('vf-hidden');
+      return;
+    }
+
+    ensureCompareSelection(bikeSessions);
+    els.comparePanel.classList.remove('vf-hidden');
+
+    const units = getUnits();
+
+    // Populate selectors
+    const optionsHtml = bikeSessions
+      .map(
+        (s) =>
+          `<option value="${escapeHtml(s.id)}">${escapeHtml(
+            localizeLabelUnits(s.label || 'Session', units)
+          )} (${escapeHtml(String(s.tag || 'check').toUpperCase())} · ${
+            typeof s.fitScore === 'number' ? Math.round(s.fitScore) : '--'
+          })</option>`
+      )
+      .join('');
+
+    els.beforeSelect.innerHTML = optionsHtml;
+    els.afterSelect.innerHTML = optionsHtml;
+    els.beforeSelect.value = beforeSessionId;
+    els.afterSelect.value = afterSessionId;
+
+    const beforeSess = bikeSessions.find((s) => s.id === beforeSessionId) || bikeSessions[0];
+    const afterSess = bikeSessions.find((s) => s.id === afterSessionId) || bikeSessions[bikeSessions.length - 1];
+    const activeBike = bikes.find((b) => b.id === selectedBikeId);
+    const bikeType = afterSess.bikeType || beforeSess.bikeType || activeBike?.bikeType || 'road_endurance';
+    const profile = BIKE_PROFILES[bikeType] || BIKE_PROFILES.road_endurance;
+
+    const cmp = computeComparison(beforeSess, afterSess, bikeType);
+
+    // Mode toggle UI
+    els.modeSideBtn.setAttribute('aria-pressed', compareMode === 'side' ? 'true' : 'false');
+    els.modeSideBtn.classList.toggle('active', compareMode === 'side');
+    els.modeOverlayBtn.setAttribute('aria-pressed', compareMode === 'overlay' ? 'true' : 'false');
+    els.modeOverlayBtn.classList.toggle('active', compareMode === 'overlay');
+    els.sideGrid.classList.toggle('vf-hidden', compareMode !== 'side');
+    els.overlayStage.classList.toggle('vf-hidden', compareMode !== 'overlay');
+
+    // Score delta banner (lead with signed delta so screen readers & delta parsers read it first)
+    const sd = Math.round(cmp.scoreDelta);
+    const deltaCls = sd > 0 ? 'vf-delta-pill--pos' : sd < 0 ? 'vf-delta-pill--neg' : 'vf-delta-pill--neutral';
+    els.scoreDelta.innerHTML = `
+      <span class="vf-delta-pill ${deltaCls} vf-mono vf-tabular">
+        ${signPrefix(sd)}${Math.abs(sd)} pts
+      </span>
+      <div>
+        <div class="vf-card-subtitle">Fit Score Change</div>
+        <div class="vf-card-title vf-mono vf-tabular">
+          ${Math.round(cmp.beforeScore)} → ${Math.round(cmp.afterScore)}
+        </div>
+      </div>
+    `;
+
+    // 5-Angle Delta Table + Physical Measurement Deltas
+    const angleRows = METRIC_KEYS.map((k) => {
+      const row = cmp.metrics[k];
+      const target = profile.targets[k];
+      const trendBadge =
+        row.trend === 'resolved'
+          ? '<span class="vf-badge vf-badge--success">Resolved</span>'
+          : row.trend === 'improved'
+            ? '<span class="vf-badge vf-badge--success">Improved</span>'
+            : row.trend === 'regressed'
+              ? '<span class="vf-badge vf-badge--error">Regressed</span>'
+              : '<span class="vf-badge vf-badge--muted">Unchanged</span>';
+      return `
+        <tr>
+          <td><strong>${escapeHtml(target.label)}</strong></td>
+          <td class="vf-mono vf-tabular">${row.before.toFixed(1).replace(/\.0$/, '')}°</td>
+          <td class="vf-mono vf-tabular">${row.after.toFixed(1).replace(/\.0$/, '')}°</td>
+          <td class="vf-mono vf-tabular">${formatSignedDeg(row.delta)}</td>
+          <td>${trendBadge}</td>
+        </tr>
+      `;
+    }).join('');
+
+    const measEntries = Object.entries(cmp.measurementsMm || {});
+    const measLabels = {
+      saddleHeight: 'Saddle Height',
+      saddleSetback: 'Saddle Setback',
+      reach: 'Handlebar Reach',
+      barDrop: 'Handlebar Drop',
+      stemLength: 'Stem Length',
+      barWidth: 'Handlebar Width'
+    };
+    const measRows = measEntries
+      .map(([key, m]) => {
+        const label = measLabels[key] || key;
+        return `
+          <tr>
+            <td><strong>${escapeHtml(label)}</strong></td>
+            <td class="vf-mono vf-tabular">${escapeHtml(formatMm(m.before, units))}</td>
+            <td class="vf-mono vf-tabular">${escapeHtml(formatMm(m.after, units))}</td>
+            <td class="vf-mono vf-tabular">${escapeHtml(formatDeltaMm(m.delta, units))}</td>
+            <td><span class="vf-badge vf-badge--muted">Setup</span></td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    els.angleDeltas.innerHTML = `
+      <table class="vf-delta-table">
+        <thead>
+          <tr>
+            <th>Metric</th>
+            <th>Before</th>
+            <th>After</th>
+            <th>Delta</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${angleRows}
+          ${measRows}
+        </tbody>
+      </table>
+    `;
+
+    // Pain-Risk Resolution Tracker
+    const renderPainList = (ids, emptyText) => {
+      if (!ids || ids.length === 0) {
+        return `<div class="vf-card-subtitle">${escapeHtml(emptyText)}</div>`;
+      }
+      return `<div class="vf-row vf-wrap">${ids
+        .map((id) => {
+          const entry = PAIN_BY_ID[id];
+          const label = entry ? entry.title : id;
+          return `<button type="button" class="vf-prevents-btn" data-open-pain="${escapeHtml(id)}">${escapeHtml(label)}</button>`;
+        })
+        .join('')}</div>`;
+    };
+
+    els.painResolved.innerHTML = `
+      <div class="vf-card-title">Resolved (${cmp.painRisks.resolved.length})</div>
+      ${renderPainList(cmp.painRisks.resolved, 'None resolved yet')}
+    `;
+    els.painRemaining.innerHTML = `
+      <div class="vf-card-title">Remaining (${cmp.painRisks.remaining.length})</div>
+      ${renderPainList(cmp.painRisks.remaining, 'No remaining pain risks')}
+    `;
+    els.painNew.innerHTML = `
+      <div class="vf-card-title">Newly Flagged (${cmp.painRisks.newlyFlagged.length})</div>
+      ${renderPainList(cmp.painRisks.newlyFlagged, 'No new risks introduced')}
+    `;
+
+    // Render comparison visuals
+    const [bImg, aImg] = await Promise.all([
+      getCachedImage(beforeSess.compareImageDataUrl || beforeSess.thumbnailDataUrl),
+      getCachedImage(afterSess.compareImageDataUrl || afterSess.thumbnailDataUrl)
+    ]);
+
+    requestAnimationFrame(() => {
+      if (compareMode === 'side') {
+        renderSessionSkeletonCanvas(els.beforeCanvas, beforeSess, bImg, '#f59e0b');
+        renderSessionSkeletonCanvas(els.afterCanvas, afterSess, aImg, '#22c55e');
+      } else {
+        renderGhostOverlayCanvas(els.overlayCanvas, beforeSess, afterSess, bImg, aImg, overlayOpacity);
+      }
+    });
+  }
+
+  // Event bindings
+  if (els.addBikeBtn) {
+    els.addBikeBtn.addEventListener('click', () => {
+      addBikeFormOpen = !addBikeFormOpen;
+      els.addBikeForm.classList.toggle('vf-hidden', !addBikeFormOpen);
+      if (addBikeFormOpen && els.newBikeName) {
+        els.newBikeName.value = '';
+        els.newBikeName.focus();
+      }
+    });
+  }
+
+  if (els.cancelAddBikeBtn) {
+    els.cancelAddBikeBtn.addEventListener('click', () => {
+      addBikeFormOpen = false;
+      els.addBikeForm.classList.add('vf-hidden');
+    });
+  }
+
+  if (els.confirmAddBikeBtn) {
+    els.confirmAddBikeBtn.addEventListener('click', async () => {
+      const name = (els.newBikeName.value || '').trim();
+      const bikeType = els.newBikeType.value || 'road_endurance';
+      if (!name) {
+        if (onToast) onToast('Enter a bike name first.', 'warning');
+        return;
+      }
+      try {
+        const saved = await storage.saveBike({ name, bikeType });
+        storage.savePreferences({ activeBikeId: saved.id });
+        addBikeFormOpen = false;
+        els.addBikeForm.classList.add('vf-hidden');
+        await refresh(saved.id);
+        if (onToast) onToast(`Added "${saved.name}" to your garage.`, 'success');
+      } catch (err) {
+        if (onToast) onToast(err.message || 'Could not add bike.', 'error');
+      }
+    });
+  }
+
+  if (els.bikeList) {
+    els.bikeList.addEventListener('click', async (e) => {
+      const delBtn = e.target.closest('[data-delete-bike]');
+      if (delBtn) {
+        e.stopPropagation();
+        const id = delBtn.getAttribute('data-delete-bike');
+        await storage.deleteBike(id);
+        await refresh();
+        if (onToast) onToast('Bike and its sessions deleted.', 'info');
+        return;
+      }
+      const card = e.target.closest('[data-bike-id]');
+      if (card) {
+        selectedBikeId = card.getAttribute('data-bike-id');
+        storage.savePreferences({ activeBikeId: selectedBikeId });
+        beforeSessionId = null;
+        afterSessionId = null;
+        renderGarage();
+        renderSessions();
+        await renderComparison();
+        if (onGarageUpdated) onGarageUpdated(bikes, sessions, selectedBikeId);
+      }
+    });
+  }
+
+  if (els.sessionList) {
+    els.sessionList.addEventListener('click', async (e) => {
+      const delBtn = e.target.closest('[data-delete-session]');
+      if (!delBtn) return;
+      const id = delBtn.getAttribute('data-delete-session');
+      await storage.deleteSession(id);
+      await refresh(selectedBikeId);
+      if (onToast) onToast('Fit session deleted.', 'info');
+    });
+  }
+
+  if (els.loadSampleBtn) {
+    els.loadSampleBtn.addEventListener('click', async () => {
+      try {
+        const pair = createSampleBeforeAfterPair();
+        await storage.saveBike(pair.bike);
+        await storage.saveSession(pair.beforeSession);
+        await storage.saveSession(pair.afterSession);
+        storage.savePreferences({ activeBikeId: pair.bike.id });
+        beforeSessionId = pair.beforeSession.id;
+        afterSessionId = pair.afterSession.id;
+        await refresh(pair.bike.id);
+        if (onToast) onToast('Loaded sample Before/After Road Endurance fit!', 'success');
+      } catch (err) {
+        if (onToast) onToast(err.message || 'Could not load sample history.', 'error');
+      }
+    });
+  }
+
+  if (els.beforeSelect) {
+    els.beforeSelect.addEventListener('change', () => {
+      beforeSessionId = els.beforeSelect.value;
+      renderComparison();
+    });
+  }
+  if (els.afterSelect) {
+    els.afterSelect.addEventListener('change', () => {
+      afterSessionId = els.afterSelect.value;
+      renderComparison();
+    });
+  }
+  if (els.swapBtn) {
+    els.swapBtn.addEventListener('click', () => {
+      const tmp = beforeSessionId;
+      beforeSessionId = afterSessionId;
+      afterSessionId = tmp;
+      renderComparison();
+    });
+  }
+  if (els.modeSideBtn) {
+    els.modeSideBtn.addEventListener('click', () => {
+      compareMode = 'side';
+      renderComparison();
+    });
+  }
+  if (els.modeOverlayBtn) {
+    els.modeOverlayBtn.addEventListener('click', () => {
+      compareMode = 'overlay';
+      renderComparison();
+    });
+  }
+  if (els.opacitySlider) {
+    els.opacitySlider.addEventListener('input', () => {
+      overlayOpacity = Math.max(0, Math.min(1, Number(els.opacitySlider.value) / 100));
+      if (els.opacityValue) els.opacityValue.textContent = `${Math.round(overlayOpacity * 100)}%`;
+      renderComparison();
+    });
+  }
+
+  if (els.comparePanel) {
+    els.comparePanel.addEventListener('click', (e) => {
+      const painBtn = e.target.closest('[data-open-pain]');
+      if (painBtn && onOpenPain) {
+        onOpenPain(painBtn.getAttribute('data-open-pain'));
+      }
+    });
+  }
+
+  // Export JSON backup
+  if (els.exportBtn) {
+    els.exportBtn.addEventListener('click', async () => {
+      try {
+        const backup = await storage.exportBackup();
+        const json = JSON.stringify(backup, null, 2);
+        const blob = new Blob([json], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const dateStr = new Date().toISOString().slice(0, 10);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `velofit-backup-${dateStr}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        if (onToast) onToast(`Exported backup (${backup.bikes.length} bikes, ${backup.sessions.length} sessions).`, 'success');
+      } catch (err) {
+        if (onToast) onToast(err.message || 'Backup export failed.', 'error');
+      }
+    });
+  }
+
+  // Import JSON backup (strictly validated; rejects malformed or wrong schema safely)
+  if (els.importInput) {
+    els.importInput.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        let parsed;
+        try {
+          parsed = JSON.parse(text);
+        } catch (_) {
+          throw new Error('Invalid JSON file: could not parse backup.');
+        }
+        const res = await storage.importBackup(parsed, { mode: 'merge' });
+        await refresh();
+        if (onToast) {
+          onToast(
+            `Imported ${res.bikesImported} bike${res.bikesImported === 1 ? '' : 's'} & ${res.sessionsImported} session${res.sessionsImported === 1 ? '' : 's'}.`,
+            'success'
+          );
+        }
+      } catch (err) {
+        if (onToast) onToast(err.message || 'Backup import failed — existing data preserved.', 'error');
+      }
+    });
+  }
+
+  return {
+    refresh,
+    rerender() {
+      renderGarage();
+      renderSessions();
+      renderComparison();
+    },
+    openBikeComparison(bikeId) {
+      selectedBikeId = bikeId;
+      beforeSessionId = null;
+      afterSessionId = null;
+      return refresh(bikeId);
+    },
+    getBikes: () => bikes,
+    getSessions: () => sessions,
+    getSelectedBikeId: () => selectedBikeId
+  };
+}
