@@ -1309,6 +1309,7 @@ async function boot() {
     },
     {
       onCapture: ({ image }) => ingestRealPhoto(image),
+      onVideoCapture: (blob) => handleVideoUpload(blob),
       onTimerChange: (sec) => storage.savePreferences({ timerSec: sec })
     }
   );
@@ -1385,7 +1386,10 @@ async function boot() {
   document.getElementById('camera-input').addEventListener('change', onFilePick);
   document.getElementById('gallery-input').addEventListener('change', onFilePick);
   document.getElementById('open-timer-btn').addEventListener('click', () =>
-    cameraCtrl.open(prefs.timerSec || 5)
+    cameraCtrl.open(prefs.timerSec || 5, 'photo')
+  );
+  document.getElementById('open-video-timer-btn')?.addEventListener('click', () =>
+    cameraCtrl.open(prefs.timerSec || 5, 'video')
   );
   document.getElementById('demo-road-btn').addEventListener('click', () => {
     stopDynamicPlayback();

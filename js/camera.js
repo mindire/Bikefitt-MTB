@@ -28,6 +28,9 @@ export function createCameraController(elements, callbacks = {}) {
   let beepsEnabled = true;
   let countdownId = null;
   let audioCtx = null;
+  let mode = 'photo'; // 'photo' | 'video'
+  let mediaRecorder = null;
+  let recordStopTimeout = null;
 
   function playBeep(freq = 880, durationMs = 110) {
     if (!beepsEnabled) return;
@@ -75,12 +78,20 @@ export function createCameraController(elements, callbacks = {}) {
       clearInterval(countdownId);
       countdownId = null;
     }
+    if (recordStopTimeout !== null) {
+      clearTimeout(recordStopTimeout);
+      recordStopTimeout = null;
+    }
+    if (mediaRecorder && mediaRecorder.state === 'recording') {
+      try { mediaRecorder.stop(); } catch (_) {}
+    }
+    mediaRecorder = null;
     if (countdownEl) {
       countdownEl.classList.add('vf-hidden');
       countdownEl.textContent = '';
     }
     if (startBtn) {
-      startBtn.textContent = `Start ${timerSec}s Timer`;
+      startBtn.textContent = mode === 'video' ? `Start ${timerSec}s → Record 6s` : `Start ${timerSec}s Timer`;
       startBtn.dataset.counting = 'false';
     }
   }
@@ -93,7 +104,7 @@ export function createCameraController(elements, callbacks = {}) {
       btn.classList.toggle('active', active);
     }
     if (startBtn && startBtn.dataset.counting !== 'true') {
-      startBtn.textContent = `Start ${timerSec}s Timer`;
+      startBtn.textContent = mode === 'video' ? `Start ${timerSec}s → Record 6s` : `Start ${timerSec}s Timer`;
     }
   }
 
@@ -114,7 +125,7 @@ export function createCameraController(elements, callbacks = {}) {
     try {
       if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
         throw new Error(
-          'Live camera is not available in this browser context. Use "Take Photo" or "Upload from Gallery" instead.'
+          'Live camera is not available in this browser context. Use "Upload / Record" instead.'
         );
       }
       stream = await navigator.mediaDevices.getUserMedia({
@@ -137,8 +148,8 @@ export function createCameraController(elements, callbacks = {}) {
       if (errorEl) {
         errorEl.textContent =
           err && err.message
-            ? `${err.message} You can still use "Take Photo" or "Upload from Gallery".`
-            : 'Camera access was denied. Use "Take Photo" or "Upload from Gallery" instead.';
+            ? `${err.message} You can still use "Upload / Record" from your phone camera.`
+            : 'Camera access was denied. Use "Upload / Record" instead.';
         errorEl.classList.remove('vf-hidden');
       }
       if (startBtn) startBtn.disabled = true;
@@ -150,12 +161,9 @@ export function createCameraController(elements, callbacks = {}) {
     const vw = video.videoWidth || 640;
     const vh = video.videoHeight || 480;
     if (video.readyState < 2 && (!video.videoWidth || !video.videoHeight)) {
-      // Wait briefly if frame not ready yet
       setTimeout(() => {
         if (!stream) return;
-        const w2 = video.videoWidth || 640;
-        const h2 = video.videoHeight || 480;
-        finalizeCapture(w2, h2);
+        finalizeCapture(video.videoWidth || 640, video.videoHeight || 480);
       }, 150);
       return;
     }
@@ -175,8 +183,68 @@ export function createCameraController(elements, callbacks = {}) {
     }
   }
 
+  function startVideoRecording(recordSec = 6) {
+    if (!stream || typeof MediaRecorder === 'undefined') {
+      if (errorEl) {
+        errorEl.textContent = 'In-app video recording is not supported on this browser. Use "Upload / Record 5–10s Video" instead.';
+        errorEl.classList.remove('vf-hidden');
+      }
+      return;
+    }
+    const chunks = [];
+    const mimeCandidates = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+    const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) || '';
+    try {
+      mediaRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    } catch (_) {
+      mediaRecorder = new MediaRecorder(stream);
+    }
+
+    mediaRecorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) chunks.push(e.data);
+    };
+    mediaRecorder.onstop = () => {
+      const blob = new Blob(chunks, { type: mimeType || 'video/webm' });
+      playBeep(1320, 200);
+      close();
+      if (callbacks.onVideoCapture && blob.size > 0) {
+        callbacks.onVideoCapture(blob);
+      }
+    };
+
+    playBeep(1040, 140);
+    mediaRecorder.start(250);
+    let left = recordSec;
+    if (countdownEl) {
+      countdownEl.textContent = `REC ${left}s`;
+      countdownEl.classList.remove('vf-hidden');
+    }
+    if (startBtn) {
+      startBtn.textContent = 'Stop Recording';
+      startBtn.dataset.counting = 'true';
+    }
+    countdownId = setInterval(() => {
+      left -= 1;
+      if (left <= 0) {
+        clearInterval(countdownId);
+        countdownId = null;
+        if (mediaRecorder && mediaRecorder.state === 'recording') {
+          mediaRecorder.stop();
+        }
+      } else if (countdownEl) {
+        countdownEl.textContent = `REC ${left}s`;
+      }
+    }, 1000);
+  }
+
   function startOrCancelCountdown() {
     if (!stream) return;
+    if (mediaRecorder && mediaRecorder.state === 'recording') {
+      clearInterval(countdownId);
+      countdownId = null;
+      mediaRecorder.stop();
+      return;
+    }
     if (countdownId !== null) {
       cancelCountdown();
       return;
@@ -195,8 +263,14 @@ export function createCameraController(elements, callbacks = {}) {
     countdownId = setInterval(() => {
       remaining -= 1;
       if (remaining <= 0) {
-        cancelCountdown();
-        captureFrame();
+        clearInterval(countdownId);
+        countdownId = null;
+        if (mode === 'video') {
+          startVideoRecording(6);
+        } else {
+          cancelCountdown();
+          captureFrame();
+        }
       } else {
         if (countdownEl) countdownEl.textContent = String(remaining);
         playBeep(remaining <= 2 ? 990 : 660, 90);
@@ -204,9 +278,17 @@ export function createCameraController(elements, callbacks = {}) {
     }, 1000);
   }
 
-  function open(initialTimerSec) {
+  function open(initialTimerSec, openMode = 'photo') {
+    mode = openMode === 'video' ? 'video' : 'photo';
     if (initialTimerSec && [5, 10, 15].includes(initialTimerSec)) {
       timerSec = initialTimerSec;
+    }
+    const titleEl = document.getElementById('camera-modal-title');
+    if (titleEl) {
+      titleEl.textContent =
+        mode === 'video'
+          ? 'Self-Timer Video Recorder (6s Clip)'
+          : 'Self-Timer Side-Profile Camera';
     }
     cancelCountdown();
     updateTimerButtons();
