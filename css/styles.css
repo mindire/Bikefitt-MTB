@@ -1605,3 +1605,33 @@ textarea {
 }
 
 html { scroll-padding-top: 140px; }
+
+/* Clean 2-column mobile grid for Step 3 Fit Plan actions */
+.vf-report-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+  width: 100
+/* Clean 2-column mobile grid for Step 3 Fit Plan actions */
+.vf-report-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+  width: 100%;
+}
+.vf-report-actions .vf-btn {
+  width: 100%;
+  justify-content: center;
+  text-align: center;
+  white-space: nowrap;
+}
+@media (min-width: 640px) {
+  .vf-report-actions {
+    display: flex;
+    flex-wrap: wrap;
+    width: auto;
+  }
+  .vf-report-actions .vf-btn {
+    width: auto;
+  }
+}
