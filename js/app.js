@@ -41,6 +41,12 @@ import { compressPhotoForStorage, storage } from './storage.js';
 import { createCanvasEditor, loadNormalizedImage } from './canvas-editor.js';
 import { createCameraController } from './camera.js';
 import { createHistoryController } from './history-ui.js';
+import {
+  analyzeVideoFile,
+  createDynamicDemoClip,
+  drawAngleGraph,
+  drawDynamicFrame
+} from './video-analyzer.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -83,7 +89,12 @@ const state = {
   aiMeta: null,
   aiHints: [],
   userOverridden: false,
-  lastSavedBikeId: null
+  lastSavedBikeId: null,
+  dynamicClip: null,
+  dynamicFrameIdx: 0,
+  dynamicPlaying: false,
+  dynamicSpeed: 0.5,
+  dynamicTimerId: null
 };
 
 const poseService = createPoseService({
@@ -370,6 +381,11 @@ function setAiBanner(aiState, text, { progress = null, hints = [] } = {}) {
 
 async function ingestRealPhoto(source) {
   try {
+    stopDynamicPlayback();
+    state.dynamicClip = null;
+    const dynPanel = document.getElementById('dynamic-video-panel');
+    if (dynPanel) dynPanel.classList.add('vf-hidden');
+
     const normalized = await loadNormalizedImage(source, 1600);
     state.photoImage = normalized.image;
     state.photoWidth = normalized.width;
@@ -730,7 +746,150 @@ function renderReport() {
       .join('');
   }
 
+  // Dynamic Video Clinical Alerts (v3.0)
+  const dynAlertsCard = document.getElementById('dynamic-alerts-card');
+  const dynAlertsList = document.getElementById('dynamic-alerts-list');
+  if (dynAlertsCard && dynAlertsList) {
+    const dyn = state.dynamicClip?.summary;
+    if (dyn) {
+      dynAlertsCard.classList.remove('vf-hidden');
+      const alertItems = dyn.alerts.length
+        ? dyn.alerts
+            .map(
+              (a) => `
+            <div class="vf-pain-adj-card">
+              <strong>${escapeHtml(a.title)}</strong>
+              <div class="vf-card-subtitle">${escapeHtml(a.detail)}</div>
+            </div>
+          `
+            )
+            .join('')
+        : '<div class="vf-pain-adj-card"><strong>Smooth Dynamic Pedal Stroke</strong><div class="vf-card-subtitle">BDC knee flexion (30°–40°), TDC hip clearance, ankle stability, and hip bounce are all within clinical Retül targets.</div></div>';
+      dynAlertsList.innerHTML = `
+        <div class="vf-row vf-wrap">
+          <span class="vf-badge vf-badge--accent vf-mono">BDC Knee: ${dyn.bdcMetrics.kneeFlex.toFixed(0)}°</span>
+          <span class="vf-badge vf-badge--muted vf-mono">TDC Hip: ${dyn.tdcMetrics.hip.toFixed(0)}°</span>
+          <span class="vf-badge vf-badge--muted vf-mono">Ankle Range: ${dyn.ankleRangeDeg.toFixed(0)}°</span>
+          <span class="vf-badge ${dyn.hipBouncePct > 2.2 ? 'vf-badge--warning' : 'vf-badge--success'} vf-mono">Hip Bounce: ${dyn.hipBouncePct.toFixed(1)}%</span>
+        </div>
+        ${alertItems}
+      `;
+    } else {
+      dynAlertsCard.classList.add('vf-hidden');
+      dynAlertsList.innerHTML = '';
+    }
+  }
+
   updateComparePrevButton();
+}
+
+// =========================================================================
+// DYNAMIC VIDEO PLAYBACK & SCRUBBER (v3.0)
+// =========================================================================
+function stopDynamicPlayback() {
+  state.dynamicPlaying = false;
+  if (state.dynamicTimerId !== null) {
+    clearInterval(state.dynamicTimerId);
+    state.dynamicTimerId = null;
+  }
+  const btn = document.getElementById('vid-play-btn');
+  if (btn) btn.textContent = 'Play';
+}
+
+function renderDynamicView() {
+  const clip = state.dynamicClip;
+  const panel = document.getElementById('dynamic-video-panel');
+  if (!clip || !panel) return;
+  panel.classList.remove('vf-hidden');
+
+  const idx = Math.max(0, Math.min(clip.frames.length - 1, state.dynamicFrameIdx));
+  state.dynamicFrameIdx = idx;
+
+  const vidCanvas = document.getElementById('dynamic-video-canvas');
+  const graphCanvas = document.getElementById('dynamic-graph-canvas');
+  const scrubber = document.getElementById('vid-scrubber');
+  const readout = document.getElementById('vid-frame-readout');
+  const strip = document.getElementById('dynamic-metrics-strip');
+
+  drawDynamicFrame(vidCanvas, clip, idx);
+  drawAngleGraph(graphCanvas, clip.summary, idx);
+
+  if (scrubber) {
+    scrubber.max = String(Math.max(0, clip.frames.length - 1));
+    scrubber.value = String(idx);
+  }
+  if (readout) {
+    readout.textContent = `${idx + 1}/${clip.frames.length}`;
+  }
+  if (strip && clip.summary) {
+    const s = clip.summary;
+    strip.innerHTML = `
+      <div class="vf-angle-pill"><span class="vf-card-subtitle">BDC Knee</span><strong class="vf-mono">${s.bdcMetrics.kneeFlex.toFixed(0)}°</strong><span class="vf-card-subtitle">30–40°</span></div>
+      <div class="vf-angle-pill"><span class="vf-card-subtitle">TDC Hip</span><strong class="vf-mono">${s.tdcMetrics.hip.toFixed(0)}°</strong><span class="vf-card-subtitle">45–65°</span></div>
+      <div class="vf-angle-pill"><span class="vf-card-subtitle">Ankle Range</span><strong class="vf-mono">${s.ankleRangeDeg.toFixed(0)}°</strong><span class="vf-card-subtitle">&lt;25°</span></div>
+      <div class="vf-angle-pill"><span class="vf-card-subtitle">Hip Bounce</span><strong class="vf-mono">${s.hipBouncePct.toFixed(1)}%</strong><span class="vf-card-subtitle">&lt;2.2%</span></div>
+    `;
+  }
+}
+
+function activateDynamicClip(clip, bannerText) {
+  stopDynamicPlayback();
+  state.dynamicClip = clip;
+  const bdcIdx = clip.summary?.bdcIndex || 0;
+  state.dynamicFrameIdx = bdcIdx;
+
+  // Load the auto-detected BDC keyframe into the main pin editor so user can fine-tune or save to History
+  const bdcFrame = clip.frames[bdcIdx] || clip.frames[0];
+  state.photoImage = bdcFrame.image;
+  state.photoWidth = clip.width;
+  state.photoHeight = clip.height;
+  state.facingRight = clip.facingRight;
+  state.isDemoPhoto = false;
+  state.landmarks = cloneLandmarks(bdcFrame.landmarks);
+  state.aiSnapshotLandmarks = cloneLandmarks(bdcFrame.landmarks);
+  state.aiMeta = {
+    status: 'SNAPPED_HIGH',
+    mode: 'dynamic',
+    frameCount: clip.frames.length,
+    bdcIndex: bdcIdx,
+    tdcIndex: clip.summary?.tdcIndex || 0,
+    hipBouncePct: clip.summary?.hipBouncePct || 0,
+    ankleRangeDeg: clip.summary?.ankleRangeDeg || 0
+  };
+  updateFacingButton();
+  setAiBanner('SNAPPED_HIGH', bannerText);
+  goToStep(2);
+  requestAnimationFrame(() => renderDynamicView());
+}
+
+async function handleVideoUpload(file) {
+  const progWrap = document.getElementById('video-progress-wrap');
+  const progBar = document.getElementById('video-progress-bar');
+  const progPct = document.getElementById('video-progress-pct');
+  const progTxt = document.getElementById('video-progress-text');
+
+  if (progWrap) progWrap.classList.remove('vf-hidden');
+  try {
+    const clip = await analyzeVideoFile(file, poseService, {
+      fps: 12,
+      maxSeconds: 6,
+      bikeType: state.bikeType,
+      onProgress: (ratio, cur, total) => {
+        const pct = Math.round(ratio * 100);
+        if (progBar) progBar.style.width = `${pct}%`;
+        if (progPct) progPct.textContent = `${pct}%`;
+        if (progTxt) progTxt.textContent = `Analyzing frame ${cur}/${total} on-device…`;
+      }
+    });
+    if (progWrap) progWrap.classList.add('vf-hidden');
+    activateDynamicClip(
+      clip,
+      `Dynamic 12 fps AI analyzed ${clip.frames.length} frames — auto-jumped to BDC (6 o'clock).`
+    );
+  } catch (err) {
+    if (progWrap) progWrap.classList.add('vf-hidden');
+    showToast(err && err.message ? err.message : 'Could not analyze video.', 'error');
+  }
 }
 
 function updateComparePrevButton() {
@@ -1228,8 +1387,76 @@ async function boot() {
   document.getElementById('open-timer-btn').addEventListener('click', () =>
     cameraCtrl.open(prefs.timerSec || 5)
   );
-  document.getElementById('demo-road-btn').addEventListener('click', () => loadDemo('road', true));
-  document.getElementById('demo-mtb-btn').addEventListener('click', () => loadDemo('mtb', true));
+  document.getElementById('demo-road-btn').addEventListener('click', () => {
+    stopDynamicPlayback();
+    state.dynamicClip = null;
+    document.getElementById('dynamic-video-panel')?.classList.add('vf-hidden');
+    loadDemo('road', true);
+  });
+  document.getElementById('demo-mtb-btn').addEventListener('click', () => {
+    stopDynamicPlayback();
+    state.dynamicClip = null;
+    document.getElementById('dynamic-video-panel')?.classList.add('vf-hidden');
+    loadDemo('mtb', true);
+  });
+
+  // Dynamic Video Mode controls (v3.0)
+  document.getElementById('video-input')?.addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (file) handleVideoUpload(file);
+  });
+  document.getElementById('demo-video-btn')?.addEventListener('click', () => {
+    selectBikeType('indoor_trainer');
+    const clip = createDynamicDemoClip('indoor_trainer');
+    activateDynamicClip(
+      clip,
+      'Dynamic Indoor Trainer Demo (36 frames @ 12 fps) — scrub or tap Play / Jump BDC / TDC.'
+    );
+  });
+  document.getElementById('vid-play-btn')?.addEventListener('click', () => {
+    if (!state.dynamicClip) return;
+    if (state.dynamicPlaying) {
+      stopDynamicPlayback();
+      return;
+    }
+    state.dynamicPlaying = true;
+    document.getElementById('vid-play-btn').textContent = 'Pause';
+    const intervalMs = Math.max(40, Math.round((1000 / (state.dynamicClip.fps || 12)) / state.dynamicSpeed));
+    state.dynamicTimerId = setInterval(() => {
+      if (!state.dynamicClip) return stopDynamicPlayback();
+      state.dynamicFrameIdx = (state.dynamicFrameIdx + 1) % state.dynamicClip.frames.length;
+      renderDynamicView();
+    }, intervalMs);
+  });
+  document.getElementById('vid-speed-btn')?.addEventListener('click', () => {
+    const speeds = [0.25, 0.5, 1];
+    const next = speeds[(speeds.indexOf(state.dynamicSpeed) + 1) % speeds.length];
+    state.dynamicSpeed = next;
+    document.getElementById('vid-speed-btn').textContent = `${next}×`;
+    if (state.dynamicPlaying) {
+      stopDynamicPlayback();
+      document.getElementById('vid-play-btn').click();
+    }
+  });
+  document.getElementById('vid-jump-bdc')?.addEventListener('click', () => {
+    if (!state.dynamicClip?.summary) return;
+    stopDynamicPlayback();
+    state.dynamicFrameIdx = state.dynamicClip.summary.bdcIndex;
+    renderDynamicView();
+  });
+  document.getElementById('vid-jump-tdc')?.addEventListener('click', () => {
+    if (!state.dynamicClip?.summary) return;
+    stopDynamicPlayback();
+    state.dynamicFrameIdx = state.dynamicClip.summary.tdcIndex;
+    renderDynamicView();
+  });
+  document.getElementById('vid-scrubber')?.addEventListener('input', (e) => {
+    if (!state.dynamicClip) return;
+    stopDynamicPlayback();
+    state.dynamicFrameIdx = Number(e.target.value) || 0;
+    renderDynamicView();
+  });
 
   // Step 2 controls
   document.getElementById('ai-detect-btn').addEventListener('click', () => runAiDetection({ force: true }));

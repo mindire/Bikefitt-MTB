@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'velofit-shell-v2';
+const SHELL_CACHE = 'velofit-shell-v3';
 const AI_CACHE = 'velofit-ai-v1';
 
 const SHELL_ASSETS = [
@@ -20,6 +20,7 @@ const SHELL_ASSETS = [
   './js/storage.js',
   './js/canvas-editor.js',
   './js/camera.js',
+  './js/video-analyzer.js',
   './js/history-ui.js',
   './js/app.js'
 ];

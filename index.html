@@ -175,6 +175,44 @@
             </div>
           </div>
 
+          <!-- Dynamic Video Mode Card (5-10s Pedaling Clip) -->
+          <div class="vf-card vf-stack-sm" data-testid="dynamic-video-card">
+            <div class="vf-row-between vf-wrap">
+              <div>
+                <h2 class="vf-card-title">Dynamic Video Fit (5–10s Pedaling Clip)</h2>
+                <p class="vf-card-subtitle">Smart 12 fps AI tracks BDC/TDC knee &amp; hip angles, ankle range, and hip bounce.</p>
+              </div>
+              <span class="vf-badge vf-badge--accent">NEW · v3.0</span>
+            </div>
+
+            <div class="vf-photo-actions">
+              <label class="vf-btn vf-btn--primary vf-file-btn">
+                <span>Upload / Record 5–10s Video</span>
+                <input
+                  id="video-input"
+                  data-testid="video-input"
+                  type="file"
+                  accept="video/*"
+                  class="vf-sr-only"
+                />
+              </label>
+
+              <button id="demo-video-btn" data-testid="demo-video-btn" type="button" class="vf-btn vf-btn--secondary">
+                Try Dynamic Indoor Demo
+              </button>
+            </div>
+
+            <div id="video-progress-wrap" class="vf-stack-sm vf-hidden">
+              <div class="vf-row-between">
+                <span id="video-progress-text" class="vf-card-subtitle">Analyzing video frames on-device…</span>
+                <span id="video-progress-pct" class="vf-mono vf-tabular">0%</span>
+              </div>
+              <div class="vf-progress">
+                <div id="video-progress-bar" class="vf-progress-bar" style="width:0%"></div>
+              </div>
+            </div>
+          </div>
+
           <!-- 3-Rule Photo Protocol -->
           <div class="vf-card vf-stack-sm">
             <h3 class="vf-card-title">3 Rules for an Accurate Fit Photo</h3>
@@ -219,6 +257,31 @@
               <button id="reset-pins-btn" data-testid="reset-pins-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">
                 Reset Pins
               </button>
+            </div>
+
+            <!-- Dynamic Video Slow-Motion Player & Pedal-Stroke Angle Graph -->
+            <div id="dynamic-video-panel" data-testid="dynamic-video-panel" class="vf-stack-sm vf-hidden">
+              <div class="vf-row-between vf-wrap">
+                <strong class="vf-card-title">Slow-Motion Dynamic Playback</strong>
+                <div class="vf-row vf-wrap">
+                  <button id="vid-play-btn" type="button" class="vf-btn vf-btn--primary vf-btn--sm">Play</button>
+                  <button id="vid-speed-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">0.5×</button>
+                  <button id="vid-jump-bdc" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">Jump BDC</button>
+                  <button id="vid-jump-tdc" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">Jump TDC</button>
+                </div>
+              </div>
+              <div class="vf-canvas-stage">
+                <canvas id="dynamic-video-canvas" class="vf-canvas"></canvas>
+              </div>
+              <div class="vf-opacity-control">
+                <label for="vid-scrubber" class="vf-label">Frame</label>
+                <input id="vid-scrubber" type="range" min="0" max="35" value="0" class="vf-range" />
+                <span id="vid-frame-readout" class="vf-mono vf-tabular">1/36</span>
+              </div>
+              <div class="vf-canvas-stage">
+                <canvas id="dynamic-graph-canvas" class="vf-canvas"></canvas>
+              </div>
+              <div id="dynamic-metrics-strip" class="vf-live-angles"></div>
             </div>
 
             <!-- Aspect-Preserving Interactive Canvas -->
@@ -305,6 +368,12 @@
             <p id="static-dynamic-note" data-testid="static-dynamic-note" class="vf-clinical-note"></p>
           </div>
 
+          <!-- Dynamic Video Clinical Alerts (shown when analyzing a dynamic clip) -->
+          <div id="dynamic-alerts-card" class="vf-card vf-stack-sm vf-hidden">
+            <h3 class="vf-card-title">Dynamic Pedaling Insights (BDC / TDC / Bounce)</h3>
+            <div id="dynamic-alerts-list" class="vf-stack-sm"></div>
+          </div>
+
           <!-- Prioritized Adjustments & Pain Prevention Cards -->
           <div class="vf-stack-sm">
             <div class="vf-row-between">
@@ -348,6 +417,7 @@
                   <option value="road_race">Road — Race / Aero</option>
                   <option value="mtb_xc">MTB — Cross-Country (XC)</option>
                   <option value="mtb_trail">MTB — Trail / Enduro</option>
+                  <option value="indoor_trainer">Indoor Trainer / Spin</option>
                 </select>
               </div>
             </div>

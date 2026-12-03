@@ -670,13 +670,15 @@ export function computeBaselineCalculator(inseamCm = 82, shoulderCm = 42, bikeTy
     road_endurance: [80, 100],
     road_race:      [100, 120],
     mtb_xc:         [60, 80],
-    mtb_trail:      [35, 50]
+    mtb_trail:      [35, 50],
+    indoor_trainer: [70, 100]
   };
   const barDropByType = {
     road_endurance: [20, 50],
     road_race:      [60, 100],
     mtb_xc:         [0, 30],
-    mtb_trail:      [-20, 10]
+    mtb_trail:      [-20, 10],
+    indoor_trainer: [0, 40]
   };
 
   const stemRangeMm = [...(stemByType[bikeType] || stemByType.road_endurance)];
@@ -701,5 +703,158 @@ export function computeBaselineCalculator(inseamCm = 82, shoulderCm = 42, bikeTy
     barDropRangeMm,
     approxFrameCm,
     approxMtbSize
+  };
+}
+
+/**
+ * Analyze a sequence of dynamic pedaling frames (12 fps) to find exact BDC & TDC keyframes,
+ * dynamic knee extension (30-40 deg), TDC hip closure, ankle angle range, and hip vertical bounce.
+ *
+ * @param {Array<{ timeSec: number, landmarks: object, facingRight?: boolean }>} frames
+ * @param {string} [bikeType='road_endurance']
+ * @param {number} [photoWidth=960]
+ * @param {number} [photoHeight=640]
+ * @param {boolean} [facingRight=true]
+ */
+export function computeDynamicSummary(
+  frames,
+  bikeType = 'road_endurance',
+  photoWidth = 960,
+  photoHeight = 640,
+  facingRight = true
+) {
+  if (!Array.isArray(frames) || frames.length === 0) return null;
+
+  const series = [];
+  let bdcIndex = 0;
+  let tdcIndex = 0;
+  let maxAnkleY = -Infinity;
+  let minAnkleY = Infinity;
+  let minHipY = Infinity;
+  let maxHipY = -Infinity;
+  let minShinPitch = Infinity;
+  let maxShinPitch = -Infinity;
+
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    if (!f || !f.landmarks) continue;
+    const face = typeof f.facingRight === 'boolean' ? f.facingRight : facingRight;
+    const m = computeMetrics(f.landmarks, photoWidth, photoHeight, face);
+
+    const ankleY = f.landmarks.ankle?.y ?? 0.5;
+    const hipY = f.landmarks.hip?.y ?? 0.5;
+    const knee = f.landmarks.knee;
+    const ankle = f.landmarks.ankle;
+    // Shin pitch proxy for ankle range when foot_index isn't tracked separately
+    const shinPitch =
+      knee && ankle
+        ? Math.atan2((ankle.y - knee.y) * photoHeight, (ankle.x - knee.x) * photoWidth * (face ? 1 : -1)) *
+          (180 / Math.PI)
+        : 90;
+
+    if (ankleY > maxAnkleY) {
+      maxAnkleY = ankleY;
+      bdcIndex = series.length;
+    }
+    if (ankleY < minAnkleY) {
+      minAnkleY = ankleY;
+      tdcIndex = series.length;
+    }
+    if (hipY < minHipY) minHipY = hipY;
+    if (hipY > maxHipY) maxHipY = hipY;
+    if (shinPitch < minShinPitch) minShinPitch = shinPitch;
+    if (shinPitch > maxShinPitch) maxShinPitch = shinPitch;
+
+    series.push({
+      frameIndex: i,
+      timeSec: Math.round((f.timeSec ?? i / 12) * 100) / 100,
+      kneeFlex: m.kneeFlex,
+      hip: m.hip,
+      torso: m.torso,
+      shoulder: m.shoulder,
+      elbow: m.elbow,
+      ankleY: Math.round(ankleY * 1000) / 1000,
+      hipY: Math.round(hipY * 1000) / 1000
+    });
+  }
+
+  if (series.length === 0) return null;
+
+  const bdc = series[bdcIndex];
+  const tdc = series[tdcIndex];
+  const hipBouncePct = Math.round(Math.max(0, (maxHipY - minHipY) * 100) * 10) / 10;
+  const ankleRangeDeg = Math.round(Math.min(45, Math.max(0, (maxShinPitch - minShinPitch) * 0.45)) * 10) / 10;
+
+  // Dynamic clinical alerts
+  const alerts = [];
+  if (bdc.kneeFlex < 30) {
+    alerts.push({
+      code: 'DYN_KNEE_TOO_STRAIGHT',
+      severity: 'adjust',
+      title: `Dynamic BDC knee too straight (${bdc.kneeFlex.toFixed(0)}° < 30° target)`,
+      detail: 'Under real pedaling load, knee flexion below 30° overstretches hamstrings and causes pelvic rocking. Lower saddle 5–10 mm.',
+      painId: 'knee_back'
+    });
+  } else if (bdc.kneeFlex > 40) {
+    alerts.push({
+      code: 'DYN_KNEE_TOO_BENT',
+      severity: 'adjust',
+      title: `Dynamic BDC knee too flexed (${bdc.kneeFlex.toFixed(0)}° > 40° target)`,
+      detail: 'Excessive knee bend under load increases patellofemoral compression. Raise saddle 5–10 mm.',
+      painId: 'knee_front'
+    });
+  }
+
+  if (tdc.hip < 46) {
+    alerts.push({
+      code: 'DYN_HIP_IMPINGEMENT',
+      severity: 'borderline',
+      title: `Tight hip closure at TDC (${tdc.hip.toFixed(0)}° < 46°)`,
+      detail: 'Closed hip angle at the top of the stroke can cause hip-flexor pinching or lumbar rounding. Raise bars or consider shorter cranks.',
+      painId: 'low_back'
+    });
+  }
+
+  if (hipBouncePct > 2.2) {
+    alerts.push({
+      code: 'DYN_HIP_BOUNCE',
+      severity: 'adjust',
+      title: `Pelvic / hip rocking detected (${hipBouncePct.toFixed(1)}% vertical bounce)`,
+      detail: 'Your hips are bouncing vertically across the pedal stroke — the classic dynamic sign of a saddle set slightly too high. Lower saddle 3–6 mm.',
+      painId: 'saddle_area'
+    });
+  }
+
+  if (ankleRangeDeg > 25) {
+    alerts.push({
+      code: 'DYN_EXCESS_ANKLING',
+      severity: 'borderline',
+      title: `Excessive ankling (${ankleRangeDeg.toFixed(0)}° range)`,
+      detail: 'Large ankle rocking over-works the calf and Achilles tendon. Move cleats 3–5 mm rearward and verify saddle height.',
+      painId: 'foot_achilles'
+    });
+  }
+
+  return {
+    mode: 'dynamic',
+    bikeType,
+    frameCount: series.length,
+    bdcIndex,
+    tdcIndex,
+    bdcMetrics: {
+      kneeFlex: bdc.kneeFlex,
+      torso: bdc.torso,
+      shoulder: bdc.shoulder,
+      elbow: bdc.elbow,
+      hip: bdc.hip
+    },
+    tdcMetrics: {
+      kneeFlex: tdc.kneeFlex,
+      hip: tdc.hip
+    },
+    hipBouncePct,
+    ankleRangeDeg,
+    alerts,
+    series
   };
 }

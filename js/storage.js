@@ -34,6 +34,7 @@ export const VALID_BIKE_TYPES = Object.freeze([
   'road_race',
   'mtb_xc',
   'mtb_trail',
+  'indoor_trainer',
 ]);
 
 export const VALID_SESSION_TAGS = Object.freeze(['before', 'after', 'check']);

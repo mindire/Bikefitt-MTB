@@ -122,7 +122,33 @@ export const BIKE_PROFILES = {
       elbow:    { min: 20, max: 35, ideal: 27, label: 'Elbow Bend',         scaleMin: 0, scaleMax: 60 },
       hip:      { min: 100, max: 118, ideal: 109, label: 'Hip Openness (BDC)', scaleMin: 60, scaleMax: 140 }
     }
+  },
+  indoor_trainer: {
+    id: 'indoor_trainer',
+    name: 'Indoor Trainer / Spin',
+    category: 'indoor',
+    icon: '🚴',
+    summary: 'Smart bike, indoor trainer & spin',
+    targets: {
+      kneeFlex: { min: 27, max: 35, ideal: 31, label: 'Knee Flexion (BDC)', scaleMin: 0, scaleMax: 80 },
+      torso:    { min: 48, max: 60, ideal: 54, label: 'Torso / Back Angle', scaleMin: 0, scaleMax: 90 },
+      shoulder: { min: 75, max: 88, ideal: 82, label: 'Shoulder Angle',     scaleMin: 40, scaleMax: 130 },
+      elbow:    { min: 15, max: 28, ideal: 21, label: 'Elbow Bend',         scaleMin: 0, scaleMax: 60 },
+      hip:      { min: 98, max: 115, ideal: 106, label: 'Hip Openness (BDC)', scaleMin: 60, scaleMax: 140 }
+    }
   }
+};
+
+/**
+ * Dynamic pedaling clinical targets (Retül / Phil Burt / BikeDynamics standards).
+ * Dynamic knee flexion reads ~5° more flexed under load than static photos.
+ */
+export const DYNAMIC_TARGETS = {
+  kneeFlexBdc: { min: 30, max: 40, ideal: 35, label: 'Dynamic Knee Flex (BDC)' },
+  kneeFlexTdc: { min: 105, max: 118, ideal: 111, label: 'Max Knee Flex (TDC)' },
+  hipClosedTdc: { min: 45, max: 65, ideal: 52, label: 'Min Hip Angle (TDC)' },
+  ankleRange: { min: 5, max: 25, ideal: 15, label: 'Ankle Angle Range' },
+  hipBouncePct: { min: 0, max: 2.2, ideal: 1.0, label: 'Hip Vertical Bounce' }
 };
 
 /**
