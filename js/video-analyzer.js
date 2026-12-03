@@ -185,45 +185,42 @@ function seekVideo(video, timeSec) {
 /**
  * Generate a smooth 36-frame (3s @ 12fps, 2 full pedal revolutions) calibrated dynamic pedaling demo.
  */
-export function createDynamicDemoClip(bikeType = 'indoor_trainer') {
-  const w = 640;
-  const h = 420;
+export function createDynamicDemoClip(bikeType = 'indoor_trainer', backdropImg = null) {
+  const w = backdropImg ? (backdropImg.naturalWidth || backdropImg.width || 960) : 640;
+  const h = backdropImg ? (backdropImg.naturalHeight || backdropImg.height || 536) : 420;
   const totalFrames = 36;
   const frames = [];
 
-  // Two full pedal strokes at ~80 RPM
-  const hipBase = { x: 0.34, y: 0.42 };
-  const shBase = { x: 0.50, y: 0.23 };
-  const elBase = { x: 0.60, y: 0.32 };
-  const wrBase = { x: 0.68, y: 0.31 };
-  const bb = { x: 0.46, y: 0.68 };
-  const crankRx = 0.085;
-  const crankRy = 0.135;
+  // Calibrated to images/cyclist-tape-guide.jpg (16:9) when backdropImg is provided
+  const hipBase = backdropImg ? { x: 0.406, y: 0.375 } : { x: 0.34, y: 0.42 };
+  const shBase  = backdropImg ? { x: 0.556, y: 0.165 } : { x: 0.50, y: 0.23 };
+  const elBase  = backdropImg ? { x: 0.588, y: 0.335 } : { x: 0.60, y: 0.32 };
+  const wrBase  = backdropImg ? { x: 0.655, y: 0.445 } : { x: 0.68, y: 0.31 };
+  const bb      = backdropImg ? { x: 0.455, y: 0.720 } : { x: 0.46, y: 0.68 };
+  const crankRx = backdropImg ? 0.055 : 0.085;
+  const crankRy = backdropImg ? 0.115 : 0.135;
 
   for (let i = 0; i < totalFrames; i++) {
     const phase = (i / totalFrames) * Math.PI * 4; // 2 revolutions
-    // Subtle realistic hip bounce (~2.6% vertical to demonstrate hip-rocking detection)
-    const hipY = hipBase.y + Math.sin(phase) * 0.013;
+    const hipY = hipBase.y + Math.sin(phase) * 0.011;
     const hip = { x: hipBase.x, y: hipY, label: 'Hip', source: 'ai', confidence: 0.96 };
     const shoulder = { x: shBase.x, y: shBase.y + Math.sin(phase) * 0.004, label: 'Shoulder', source: 'ai', confidence: 0.95 };
     const elbow = { x: elBase.x, y: elBase.y + Math.sin(phase) * 0.003, label: 'Elbow', source: 'ai', confidence: 0.94 };
     const wrist = { x: wrBase.x, y: wrBase.y, label: 'Wrist', source: 'ai', confidence: 0.97 };
 
-    // Crank path: phase = PI/2 -> BDC (ankle lowest), 3*PI/2 -> TDC (ankle highest)
     const ankleX = bb.x + Math.cos(phase) * crankRx;
     const ankleY = bb.y + Math.sin(phase) * crankRy;
     const ankle = { x: ankleX, y: ankleY, label: 'Ankle', source: 'ai', confidence: 0.95 };
 
-    // 2-bone IK approximation for knee (femur + tibia)
     const midX = (hip.x + ankle.x) * 0.5;
     const midY = (hip.y + ankle.y) * 0.5;
     const dx = ankle.x - hip.x;
     const dy = ankle.y - hip.y;
     const dist = Math.hypot(dx, dy);
-    const bend = Math.max(0.04, 0.18 - dist * 0.32);
+    const bend = Math.max(0.04, 0.17 - dist * 0.28);
     const knee = {
       x: midX + bend * 0.92,
-      y: midY - bend * 0.35,
+      y: midY - bend * 0.32,
       label: 'Knee',
       source: 'ai',
       confidence: 0.97
@@ -231,75 +228,23 @@ export function createDynamicDemoClip(bikeType = 'indoor_trainer') {
 
     const landmarks = { wrist, elbow, shoulder, hip, knee, ankle };
 
-    // Render clean studio indoor-trainer frame
     const c = document.createElement('canvas');
     c.width = w;
     c.height = h;
     const g = c.getContext('2d');
-    const bg = g.createLinearGradient(0, 0, 0, h);
-    bg.addColorStop(0, '#0f172a');
-    bg.addColorStop(1, '#1e293b');
-    g.fillStyle = bg;
-    g.fillRect(0, 0, w, h);
 
-    // Floor & flywheel
-    g.strokeStyle = 'rgba(148,163,184,0.25)';
-    g.lineWidth = 2;
-    g.beginPath();
-    g.moveTo(0, h * 0.86);
-    g.lineTo(w, h * 0.86);
-    g.stroke();
-
-    g.strokeStyle = '#38bdf8';
-    g.lineWidth = 8;
-    g.beginPath();
-    g.arc(w * 0.70, h * 0.71, 56, 0, Math.PI * 2);
-    g.stroke();
-
-    // Trainer frame
-    g.strokeStyle = '#64748b';
-    g.lineWidth = 10;
-    g.lineCap = 'round';
-    g.beginPath();
-    g.moveTo(w * 0.28, h * 0.86);
-    g.lineTo(w * 0.74, h * 0.86);
-    g.moveTo(w * 0.36, h * 0.48);
-    g.lineTo(w * bb.x, h * bb.y);
-    g.lineTo(w * 0.65, h * 0.34);
-    g.stroke();
-
-    // Crank arm
-    g.strokeStyle = '#e2e8f0';
-    g.lineWidth = 5;
-    g.beginPath();
-    g.moveTo(w * bb.x, h * bb.y);
-    g.lineTo(w * ankle.x, h * ankle.y);
-    g.stroke();
-
-    // Rider silhouette
-    g.strokeStyle = '#94a3b8';
-    g.lineWidth = 22;
-    g.beginPath();
-    g.moveTo(w * hip.x, h * hip.y);
-    g.lineTo(w * shoulder.x, h * shoulder.y);
-    g.stroke();
-
-    g.strokeStyle = '#cbd5e1';
-    g.lineWidth = 14;
-    g.beginPath();
-    g.moveTo(w * hip.x, h * hip.y);
-    g.lineTo(w * knee.x, h * knee.y);
-    g.lineTo(w * ankle.x, h * ankle.y);
-    g.moveTo(w * shoulder.x, h * shoulder.y);
-    g.lineTo(w * elbow.x, h * elbow.y);
-    g.lineTo(w * wrist.x, h * wrist.y);
-    g.stroke();
-
-    // Head
-    g.fillStyle = '#e2e8f0';
-    g.beginPath();
-    g.arc(w * shoulder.x + 28, h * shoulder.y - 24, 15, 0, Math.PI * 2);
-    g.fill();
+    if (backdropImg) {
+      g.drawImage(backdropImg, 0, 0, w, h);
+      // Subtle dark vignette so the animated live skeleton pops crisply
+      g.fillStyle = 'rgba(15, 20, 18, 0.22)';
+      g.fillRect(0, 0, w, h);
+    } else {
+      const bg = g.createLinearGradient(0, 0, 0, h);
+      bg.addColorStop(0, '#0f172a');
+      bg.addColorStop(1, '#1e293b');
+      g.fillStyle = bg;
+      g.fillRect(0, 0, w, h);
+    }
 
     frames.push({
       timeSec: i / 12,

@@ -531,24 +531,51 @@ async function runAiDetection({ force = false } = {}) {
 
 async function loadDemo(kind = 'road', navigate = true) {
   const demo = createDemoRider(kind);
+  const isMtb = kind === 'mtb';
+  const irlSrc = isMtb ? './images/demo-mtb.jpg' : './images/cyclist-tape-guide.jpg';
+  const irlLandmarks = isMtb
+    ? {
+        wrist:    { x: 0.590, y: 0.435, label: 'Wrist',    source: 'demo', confidence: 1 },
+        elbow:    { x: 0.515, y: 0.340, label: 'Elbow',    source: 'demo', confidence: 1 },
+        shoulder: { x: 0.460, y: 0.215, label: 'Shoulder', source: 'demo', confidence: 1 },
+        hip:      { x: 0.425, y: 0.470, label: 'Hip',      source: 'demo', confidence: 1 },
+        knee:     { x: 0.530, y: 0.530, label: 'Knee',     source: 'demo', confidence: 1 },
+        ankle:    { x: 0.485, y: 0.725, label: 'Ankle',    source: 'demo', confidence: 1 }
+      }
+    : {
+        wrist:    { x: 0.655, y: 0.445, label: 'Wrist',    source: 'demo', confidence: 1 },
+        elbow:    { x: 0.588, y: 0.335, label: 'Elbow',    source: 'demo', confidence: 1 },
+        shoulder: { x: 0.556, y: 0.165, label: 'Shoulder', source: 'demo', confidence: 1 },
+        hip:      { x: 0.406, y: 0.375, label: 'Hip',      source: 'demo', confidence: 1 },
+        knee:     { x: 0.488, y: 0.605, label: 'Knee',     source: 'demo', confidence: 1 },
+        ankle:    { x: 0.424, y: 0.810, label: 'Ankle',    source: 'demo', confidence: 1 }
+      };
+
   state.bikeType = demo.bikeType;
-  state.facingRight = demo.facingRight;
+  state.facingRight = true;
   state.isDemoPhoto = true;
   state.userOverridden = false;
-  state.landmarks = cloneLandmarks(demo.landmarks);
-  state.aiSnapshotLandmarks = cloneLandmarks(demo.landmarks);
+  state.landmarks = cloneLandmarks(irlLandmarks);
+  state.aiSnapshotLandmarks = cloneLandmarks(irlLandmarks);
   state.aiMeta = { status: 'DEMO_BYPASS' };
 
   renderBikeProfiles();
   updateFacingButton();
 
-  // Decode data URL into Image so canvas draws synchronously
-  const normalized = await loadNormalizedImage(demo.dataUrl, 1600);
-  state.photoImage = normalized.image;
-  state.photoWidth = demo.width;
-  state.photoHeight = demo.height;
+  try {
+    const normalized = await loadNormalizedImage(irlSrc, 1600);
+    state.photoImage = normalized.image;
+    state.photoWidth = normalized.width;
+    state.photoHeight = normalized.height;
+  } catch (_) {
+    const normalized = await loadNormalizedImage(demo.dataUrl, 1600);
+    state.photoImage = normalized.image;
+    state.photoWidth = demo.width;
+    state.photoHeight = demo.height;
+    state.landmarks = cloneLandmarks(demo.landmarks);
+  }
 
-  setAiBanner('DEMO_BYPASS', `${demo.label} — calibrated demo posture (AI bypassed)`);
+  setAiBanner('DEMO_BYPASS', `${demo.label} — realistic studio rider (AI bypassed)`);
   if (navigate) goToStep(2);
   else syncEditorData();
 }
@@ -1532,9 +1559,14 @@ async function boot() {
     cueBox.style.cursor = 'pointer';
     cueBox.title = 'Tap for visual placement guide';
   }
-  document.getElementById('demo-video-btn')?.addEventListener('click', () => {
+  document.getElementById('demo-video-btn')?.addEventListener('click', async () => {
     selectBikeType('indoor_trainer');
-    const clip = createDynamicDemoClip('indoor_trainer');
+    let backdrop = null;
+    try {
+      const norm = await loadNormalizedImage('./images/cyclist-tape-guide.jpg', 960);
+      backdrop = norm.image;
+    } catch (_) {}
+    const clip = createDynamicDemoClip('indoor_trainer', backdrop);
     activateDynamicClip(
       clip,
       'Dynamic Indoor Trainer Demo (36 frames @ 12 fps) — scrub or tap Play / Jump BDC / TDC.'
