@@ -2074,3 +2074,20 @@ body {
   background: var(--color-accent);
   color: var(--color-accent-fg);
 }
+
+/* Stack Step 3 Score Card vertically so headline never squishes next to buttons */
+.vf-score-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1rem;
+}
+.vf-score-card .vf-report-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+  width: 100%;
+}
+.vf-score-card .vf-report-actions .vf-btn {
+  width: 100%;
+}
