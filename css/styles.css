@@ -2091,3 +2091,27 @@ body {
 .vf-score-card .vf-report-actions .vf-btn {
   width: 100%;
 }
+
+/* Force all modal popups to center cleanly over the viewport (never below page) */
+.vf-modal-backdrop {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 9999 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 1rem !important;
+  background: rgba(10, 14, 12, 0.72) !important;
+  backdrop-filter: blur(4px);
+}
+.vf-modal-backdrop.vf-hidden {
+  display: none !important;
+}
+.vf-modal {
+  width: 100%;
+  max-width: 480px;
+  max-height: 88vh;
+  overflow-y: auto;
+  margin: 0 !important;
+  border-radius: 16px;
+}
