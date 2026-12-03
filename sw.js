@@ -1,11 +1,11 @@
-const SHELL_CACHE = 'velofit-shell-v7';
+const SHELL_CACHE = 'velofit-shell-v8';
 const AI_CACHE = 'velofit-ai-v1';
 
 const SHELL_ASSETS = [
   './',
   './index.html',
   './manifest.json',
-  './css/styles.css',
+  './css/styles.css?v=8',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
@@ -22,7 +22,7 @@ const SHELL_ASSETS = [
   './js/camera.js',
   './js/video-analyzer.js',
   './js/history-ui.js',
-  './js/app.js'
+  './js/app.js?v=8'
 ];
 
 self.addEventListener('install', (event) => {
@@ -52,27 +52,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Navigation requests: serve cached index.html when offline
-  if (request.mode === 'navigate') {
-    event.respondWith(
-      caches.match('./index.html').then((cached) => {
-        if (cached) {
-          fetch(request)
-            .then((resp) => {
-              if (resp && resp.ok) {
-                caches.open(SHELL_CACHE).then((c) => c.put('./index.html', resp.clone()));
-              }
-            })
-            .catch(() => {});
-          return cached;
-        }
-        return fetch(request).catch(() => caches.match('./index.html'));
-      })
-    );
-    return;
-  }
-
-  // Runtime AI assets (vendor/mediapipe/**): cache-first in AI_CACHE
+  // Large AI assets (vendor/mediapipe/**): cache-first in AI_CACHE
   if (url.pathname.includes('/vendor/mediapipe/')) {
     event.respondWith(
       caches.open(AI_CACHE).then(async (cache) => {
@@ -84,7 +64,7 @@ self.addEventListener('fetch', (event) => {
             cache.put(request, resp.clone()).catch(() => {});
           }
           return resp;
-        } catch (err) {
+        } catch (_) {
           return new Response('Offline: AI model asset unavailable', {
             status: 503,
             statusText: 'Service Unavailable'
@@ -95,17 +75,22 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // App shell assets: cache-first with network fallback
+  // App shell (HTML, CSS, JS): Network-First so updates apply immediately, with offline cache fallback
   event.respondWith(
-    caches.match(request).then((cached) => {
-      if (cached) return cached;
-      return fetch(request).then((resp) => {
+    fetch(request)
+      .then((resp) => {
         if (resp && resp.ok) {
           const copy = resp.clone();
           caches.open(SHELL_CACHE).then((c) => c.put(request, copy)).catch(() => {});
         }
         return resp;
-      });
-    })
+      })
+      .catch(() =>
+        caches.match(request).then((cached) => {
+          if (cached) return cached;
+          if (request.mode === 'navigate') return caches.match('./index.html');
+          return new Response('Offline', { status: 503 });
+        })
+      )
   );
 });
