@@ -80,9 +80,10 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
       throw new Error('Could not detect a clear side-view cyclist across enough video frames. Ensure full body is visible from the side.');
     }
 
-    const summary = computeDynamicSummary(frames, bikeType, cw, ch, detectedFacing);
+    const smoothedFrames = smoothFrameLandmarks(frames);
+    const summary = computeDynamicSummary(smoothedFrames, bikeType, cw, ch, detectedFacing);
     return {
-      frames,
+      frames: smoothedFrames,
       width: cw,
       height: ch,
       facingRight: detectedFacing,
@@ -93,6 +94,33 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
     video.src = '';
     try { URL.revokeObjectURL(url); } catch (_) {}
   }
+}
+
+/**
+ * 3-point weighted temporal smoothing ([0.25, 0.5, 0.25]) across all 6 landmarks
+ * to remove frame-to-frame AI jitter while preserving peak BDC/TDC angles.
+ */
+function smoothFrameLandmarks(frames) {
+  if (!Array.isArray(frames) || frames.length < 3) return frames;
+  const smoothed = frames.map((f) => ({
+    ...f,
+    landmarks: { ...f.landmarks }
+  }));
+  for (let i = 1; i < frames.length - 1; i++) {
+    for (const k of LANDMARK_ORDER) {
+      const p = frames[i - 1].landmarks?.[k];
+      const c = frames[i].landmarks?.[k];
+      const n = frames[i + 1].landmarks?.[k];
+      if (p && c && n) {
+        smoothed[i].landmarks[k] = {
+          ...c,
+          x: p.x * 0.25 + c.x * 0.5 + n.x * 0.25,
+          y: p.y * 0.25 + c.y * 0.5 + n.y * 0.25
+        };
+      }
+    }
+  }
+  return smoothed;
 }
 
 /**
@@ -127,9 +155,10 @@ export async function analyzeCapturedFrames(rawFrames, width, height, poseServic
     throw new Error('Could not detect a clear side-view cyclist across enough frames. Ensure your full body is inside the framing guide.');
   }
 
-  const summary = computeDynamicSummary(frames, bikeType, width, height, detectedFacing);
+  const smoothedFrames = smoothFrameLandmarks(frames);
+  const summary = computeDynamicSummary(smoothedFrames, bikeType, width, height, detectedFacing);
   return {
-    frames,
+    frames: smoothedFrames,
     width,
     height,
     facingRight: detectedFacing,

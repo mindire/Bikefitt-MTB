@@ -98,11 +98,27 @@ const state = {
   dynamicTimerId: null
 };
 
-const poseService = createPoseService({
-  modelUrls: [new URL('../vendor/mediapipe/models/pose_landmarker_full.task', import.meta.url).href],
-  visionBundleUrls: [new URL('../vendor/mediapipe/vision_bundle.mjs', import.meta.url).href],
-  wasmBaseUrls: [new URL('../vendor/mediapipe/wasm', import.meta.url).href]
+const LOCAL_FULL_MODEL = new URL('../vendor/mediapipe/models/pose_landmarker_full.task', import.meta.url).href;
+const HEAVY_MODEL_URL =
+  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task';
+const LOCAL_BUNDLE = new URL('../vendor/mediapipe/vision_bundle.mjs', import.meta.url).href;
+const LOCAL_WASM = new URL('../vendor/mediapipe/wasm', import.meta.url).href;
+
+let poseService = createPoseService({
+  modelUrls: [LOCAL_FULL_MODEL],
+  visionBundleUrls: [LOCAL_BUNDLE],
+  wasmBaseUrls: [LOCAL_WASM]
 });
+
+function setHighAccuracyMode(enabled) {
+  try { poseService.dispose(); } catch (_) {}
+  poseService = createPoseService({
+    modelUrls: enabled ? [HEAVY_MODEL_URL, LOCAL_FULL_MODEL] : [LOCAL_FULL_MODEL],
+    visionBundleUrls: [LOCAL_BUNDLE],
+    wasmBaseUrls: [LOCAL_WASM],
+    expectedModelBytes: enabled ? null : undefined
+  });
+}
 let canvasEditor = null;
 let cameraCtrl = null;
 let historyCtrl = null;
@@ -1453,6 +1469,30 @@ async function boot() {
   };
   document.getElementById('video-camera-input')?.addEventListener('change', onVideoPick);
   document.getElementById('video-input')?.addEventListener('change', onVideoPick);
+  document.getElementById('ai-heavy-toggle')?.addEventListener('change', (e) => {
+    const on = Boolean(e.target.checked);
+    setHighAccuracyMode(on);
+    showToast(
+      on
+        ? 'High-Accuracy AI enabled (30 MB model loads on next scan, falls back offline).'
+        : 'Fast Offline AI enabled (9.4 MB local model).',
+      'info'
+    );
+  });
+  const accModal = document.getElementById('accuracy-modal');
+  const openAccModal = () => {
+    if (!accModal) return;
+    accModal.classList.remove('vf-hidden');
+    accModal.setAttribute('aria-hidden', 'false');
+  };
+  const closeAccModal = () => {
+    if (!accModal) return;
+    accModal.classList.add('vf-hidden');
+    accModal.setAttribute('aria-hidden', 'true');
+  };
+  document.getElementById('open-accuracy-guide-btn')?.addEventListener('click', openAccModal);
+  document.getElementById('close-accuracy-modal-btn')?.addEventListener('click', closeAccModal);
+  document.getElementById('done-accuracy-modal-btn')?.addEventListener('click', closeAccModal);
   document.getElementById('demo-video-btn')?.addEventListener('click', () => {
     selectBikeType('indoor_trainer');
     const clip = createDynamicDemoClip('indoor_trainer');

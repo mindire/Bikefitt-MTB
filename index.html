@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="VeloFit" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-180.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
-  <link rel="stylesheet" href="./css/styles.css?v=9" />
+  <link rel="stylesheet" href="./css/styles.css?v=10" />
 </head>
 <body>
   <div class="vf-shell">
@@ -168,6 +168,17 @@
                   Try Dynamic Demo
                 </button>
               </div>
+            </div>
+
+            <!-- AI Precision Mode & Accuracy Guide -->
+            <div class="vf-row-between vf-wrap" style="padding-top:0.5rem;border-top:1px solid var(--color-border);">
+              <label class="vf-row" style="gap:0.45rem;font-size:0.8rem;cursor:pointer;">
+                <input id="ai-heavy-toggle" type="checkbox" />
+                <span><strong>High-Accuracy AI</strong> (30 MB · Wi-Fi)</span>
+              </label>
+              <button id="open-accuracy-guide-btn" type="button" class="vf-btn vf-btn--ghost vf-btn--sm">
+                Accuracy Tips ?
+              </button>
             </div>
 
             <div id="video-progress-wrap" class="vf-stack-sm vf-hidden">
@@ -737,9 +748,45 @@
     </div>
   </div>
 
+  <!-- ==================== ACCURACY TIPS MODAL ==================== -->
+  <div
+    id="accuracy-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="accuracy-modal-title"
+    aria-hidden="true"
+    class="vf-modal-backdrop vf-hidden"
+  >
+    <div class="vf-modal vf-stack-md">
+      <div class="vf-row-between">
+        <h3 id="accuracy-modal-title" class="vf-card-title">How to Get Pro-Level AI Accuracy</h3>
+        <button id="close-accuracy-modal-btn" type="button" class="vf-btn vf-btn--ghost vf-btn--sm" aria-label="Close">✕</button>
+      </div>
+      <div class="vf-stack-sm" style="font-size:0.86rem;line-height:1.5;">
+        <div class="vf-pain-adj-card">
+          <strong>1. The Painter's Tape Trick (Biggest Win)</strong>
+          <div class="vf-card-subtitle">Put a tiny dot of bright tape on your <strong>hip bone</strong> (outer upper thigh), <strong>outer knee</strong>, and <strong>outer ankle</strong>. Both the AI and your eye lock onto it instantly.</div>
+        </div>
+        <div class="vf-pain-adj-card">
+          <strong>2. Fitted Clothes &amp; Plain Wall</strong>
+          <div class="vf-card-subtitle">Avoid baggy jerseys or black shorts against a dark frame. Film against a plain, well-lit wall—never with a bright window behind you.</div>
+        </div>
+        <div class="vf-pain-adj-card">
+          <strong>3. Camera Distance &amp; 1× Lens Only</strong>
+          <div class="vf-card-subtitle">Place your phone at hip height, 2.5–3.5 m (8–11 ft) away, strictly 90° side-on. Never use 0.5× ultra-wide (it warps knee angles).</div>
+        </div>
+        <div class="vf-pain-adj-card">
+          <strong>4. 5-Second Loupe Check</strong>
+          <div class="vf-card-subtitle">In Step 2, check the <strong>Hip</strong> and <strong>Knee</strong> pins first—those two control 90% of saddle-height accuracy. Drag with the 2.2× magnifier if needed.</div>
+        </div>
+      </div>
+      <button id="done-accuracy-modal-btn" type="button" class="vf-btn vf-btn--primary vf-btn--block">Got It</button>
+    </div>
+  </div>
+
   <!-- Toast Notification Region -->
   <div id="toast-region" class="vf-toast-region" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/app.js?v=9"></script>
+  <script type="module" src="./js/app.js?v=10"></script>
 </body>
 </html>

@@ -780,8 +780,42 @@ export function computeDynamicSummary(
 
   if (series.length === 0) return null;
 
-  const bdc = series[bdcIndex];
-  const tdc = series[tdcIndex];
+  // Multi-stroke peak detection: find all local BDC maxima and TDC minima (min 4-frame separation)
+  const bdcIndices = [];
+  const tdcIndices = [];
+  for (let i = 1; i < series.length - 1; i++) {
+    const prev = series[i - 1].ankleY;
+    const curr = series[i].ankleY;
+    const next = series[i + 1].ankleY;
+    if (curr >= prev && curr >= next && (bdcIndices.length === 0 || i - bdcIndices[bdcIndices.length - 1] >= 4)) {
+      bdcIndices.push(i);
+    }
+    if (curr <= prev && curr <= next && (tdcIndices.length === 0 || i - tdcIndices[tdcIndices.length - 1] >= 4)) {
+      tdcIndices.push(i);
+    }
+  }
+  if (bdcIndices.length === 0) bdcIndices.push(bdcIndex);
+  if (tdcIndices.length === 0) tdcIndices.push(tdcIndex);
+
+  const avgMetric = (indices, key) => {
+    const sum = indices.reduce((acc, idx) => acc + (series[idx]?.[key] ?? 0), 0);
+    return Math.round((sum / indices.length) * 10) / 10;
+  };
+
+  const bdcMetrics = {
+    kneeFlex: avgMetric(bdcIndices, 'kneeFlex'),
+    torso: avgMetric(bdcIndices, 'torso'),
+    shoulder: avgMetric(bdcIndices, 'shoulder'),
+    elbow: avgMetric(bdcIndices, 'elbow'),
+    hip: avgMetric(bdcIndices, 'hip')
+  };
+  const tdcMetrics = {
+    kneeFlex: avgMetric(tdcIndices, 'kneeFlex'),
+    hip: avgMetric(tdcIndices, 'hip')
+  };
+  const strokeCount = bdcIndices.length;
+  const bdc = bdcMetrics;
+  const tdc = tdcMetrics;
 
   // 3-frame moving average on hipY to filter out single-frame AI jitter / handheld micro-shake
   let smoothMinHipY = Infinity;
@@ -851,19 +885,11 @@ export function computeDynamicSummary(
     mode: 'dynamic',
     bikeType,
     frameCount: series.length,
+    strokeCount,
     bdcIndex,
     tdcIndex,
-    bdcMetrics: {
-      kneeFlex: bdc.kneeFlex,
-      torso: bdc.torso,
-      shoulder: bdc.shoulder,
-      elbow: bdc.elbow,
-      hip: bdc.hip
-    },
-    tdcMetrics: {
-      kneeFlex: tdc.kneeFlex,
-      hip: tdc.hip
-    },
+    bdcMetrics,
+    tdcMetrics,
     hipBouncePct,
     ankleRangeDeg,
     alerts,
