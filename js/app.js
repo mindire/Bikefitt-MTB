@@ -46,7 +46,8 @@ import {
   analyzeVideoFile,
   createDynamicDemoClip,
   drawAngleGraph,
-  drawDynamicFrame
+  drawDynamicFrame,
+  refineYellowTapeMarkers
 } from './video-analyzer.js';
 import {
   renderInteractivePainMap,
@@ -482,8 +483,9 @@ async function runAiDetection({ force = false } = {}) {
 
   if (result.status === POSE_STATES.SNAPPED_HIGH || result.status === POSE_STATES.SNAPPED_CHECK) {
     if (canvasEditor) canvasEditor.pushUndoSnapshot();
-    state.landmarks = cloneLandmarks(result.landmarks);
-    state.aiSnapshotLandmarks = cloneLandmarks(result.landmarks);
+    const refined = refineYellowTapeMarkers(result.landmarks, state.photoImage);
+    state.landmarks = cloneLandmarks(refined);
+    state.aiSnapshotLandmarks = cloneLandmarks(refined);
     if (typeof result.facingRight === 'boolean') {
       state.facingRight = result.facingRight;
       updateFacingButton();
@@ -789,10 +791,13 @@ function renderReport() {
         return `
           <article class="vf-card vf-rec-card">
             <div class="vf-row-between vf-wrap">
-              <div>
-                <div class="vf-card-subtitle">Step ${r.stepNumber} · ${escapeHtml(r.area)}</div>
-                <h4 class="vf-card-title">${escapeHtml(r.headline)}</h4>
-              </div>
+              <label class="vf-row" style="gap:0.55rem;cursor:pointer;flex:1;min-width:0;">
+                <input type="checkbox" class="vf-rec-check" style="width:18px;height:18px;accent-color:var(--color-accent);flex-shrink:0;" />
+                <div style="min-width:0;">
+                  <div class="vf-card-subtitle">Step ${r.stepNumber} · ${escapeHtml(r.area)}</div>
+                  <h4 class="vf-card-title">${escapeHtml(r.headline)}</h4>
+                </div>
+              </label>
               <span class="vf-badge ${badgeCls}">${statusLabel}</span>
             </div>
             <p class="vf-card-subtitle" style="line-height:1.5;">${escapeHtml(r.detail)}</p>
@@ -806,7 +811,7 @@ function renderReport() {
       .join('');
   }
 
-  // Dynamic Video Clinical Alerts (v3.0)
+  // Dynamic Video Clinical Alerts (v4.0: BDC, TDC, KOPS, True Ankle, Cadence RPM, Hip Bounce)
   const dynAlertsCard = document.getElementById('dynamic-alerts-card');
   const dynAlertsList = document.getElementById('dynamic-alerts-list');
   if (dynAlertsCard && dynAlertsList) {
@@ -824,13 +829,18 @@ function renderReport() {
           `
             )
             .join('')
-        : '<div class="vf-pain-adj-card"><strong>Smooth Dynamic Pedal Stroke</strong><div class="vf-card-subtitle">BDC knee flexion (30°–40°), TDC hip clearance, ankle stability, and hip bounce are all within clinical Retül targets.</div></div>';
+        : '<div class="vf-pain-adj-card"><strong>Smooth Dynamic Pedal Stroke</strong><div class="vf-card-subtitle">BDC knee (30°–40°), 3 o\'clock KOPS, TDC hip clearance, ankle stability, and hip bounce are all within clinical Retül targets.</div></div>';
+      const rpmBadge = dyn.cadenceRpm ? `<span class="vf-badge vf-badge--muted vf-mono">${dyn.cadenceRpm} RPM</span>` : '';
+      const kopsLabel = dyn.kopsStatus === 'forward' ? 'KOPS Ahead' : dyn.kopsStatus === 'behind' ? 'KOPS Behind' : 'KOPS Neutral';
+      const kopsCls = dyn.kopsStatus === 'neutral' ? 'vf-badge--success' : 'vf-badge--warning';
       dynAlertsList.innerHTML = `
         <div class="vf-row vf-wrap">
-          <span class="vf-badge vf-badge--accent vf-mono">BDC Knee: ${dyn.bdcMetrics.kneeFlex.toFixed(0)}°</span>
+          <span class="vf-badge vf-badge--accent vf-mono">BDC Knee: ${dyn.bdcMetrics.kneeFlex.toFixed(0)}° (${dyn.strokeCount || 1} strokes)</span>
+          <span class="vf-badge ${kopsCls} vf-mono">${kopsLabel}</span>
           <span class="vf-badge vf-badge--muted vf-mono">TDC Hip: ${dyn.tdcMetrics.hip.toFixed(0)}°</span>
-          <span class="vf-badge vf-badge--muted vf-mono">Ankle Range: ${dyn.ankleRangeDeg.toFixed(0)}°</span>
-          <span class="vf-badge ${dyn.hipBouncePct > 2.2 ? 'vf-badge--warning' : 'vf-badge--success'} vf-mono">Hip Bounce: ${dyn.hipBouncePct.toFixed(1)}%</span>
+          <span class="vf-badge vf-badge--muted vf-mono">Ankle: ${dyn.ankleRangeDeg.toFixed(0)}°</span>
+          <span class="vf-badge ${dyn.hipBouncePct > 3.2 ? 'vf-badge--warning' : 'vf-badge--success'} vf-mono">Bounce: ${dyn.hipBouncePct.toFixed(1)}%</span>
+          ${rpmBadge}
         </div>
         ${alertItems}
       `;
@@ -843,8 +853,108 @@ function renderReport() {
   updateComparePrevButton();
 }
 
+function downloadFitCardPng() {
+  const metrics = computeMetrics(state.landmarks, state.photoWidth, state.photoHeight, state.facingRight);
+  const profile = BIKE_PROFILES[state.bikeType] || BIKE_PROFILES.road_endurance;
+  const isDynamic = Boolean(state.dynamicClip?.summary);
+  const eff = isDynamic ? { ...metrics, kneeFlex: Math.max(0, metrics.kneeFlex - 5) } : metrics;
+  const scoreObj = computeFitScore(eff, state.bikeType);
+  const recs = generateRecommendations(eff, state.bikeType, state.inseamCm, state.units);
+
+  const c = document.createElement('canvas');
+  c.width = 960;
+  c.height = 540;
+  const g = c.getContext('2d');
+
+  // Deep Trail Carbon card background
+  g.fillStyle = '#0e1411';
+  g.fillRect(0, 0, 960, 540);
+  g.strokeStyle = '#28362e';
+  g.lineWidth = 4;
+  g.strokeRect(18, 18, 924, 504);
+
+  // Header
+  g.fillStyle = '#2fb373';
+  g.fillRect(42, 42, 44, 44);
+  g.fillStyle = '#07140d';
+  g.font = '800 20px system-ui, sans-serif';
+  g.fillText('VF', 52, 71);
+
+  g.fillStyle = '#f1f5f2';
+  g.font = '800 28px system-ui, sans-serif';
+  g.fillText('VeloFit Summary Card', 102, 66);
+  g.fillStyle = '#98a89f';
+  g.font = '600 15px system-ui, sans-serif';
+  g.fillText(`${profile.name} · ${isDynamic ? 'Dynamic Video' : 'Static Photo'} · ${state.units.toUpperCase()}`, 102, 88);
+
+  // Score circle
+  g.beginPath();
+  g.arc(856, 86, 44, 0, Math.PI * 2);
+  g.strokeStyle = '#28362e';
+  g.lineWidth = 8;
+  g.stroke();
+  g.beginPath();
+  g.arc(856, 86, 44, -Math.PI / 2, -Math.PI / 2 + (Math.PI * 2 * scoreObj.score) / 100);
+  g.strokeStyle = '#2fb373';
+  g.stroke();
+  g.fillStyle = '#ffffff';
+  g.font = '800 26px ui-monospace, monospace';
+  g.textAlign = 'center';
+  g.fillText(String(scoreObj.score), 856, 95);
+  g.textAlign = 'left';
+
+  // Angle pills row
+  const pills = [
+    ['Knee BDC', `${metrics.kneeFlex.toFixed(0)}°`],
+    ['Torso', `${metrics.torso.toFixed(0)}°`],
+    ['Shoulder', `${metrics.shoulder.toFixed(0)}°`],
+    ['Elbow', `${metrics.elbow.toFixed(0)}°`],
+    ['Hip BDC', `${metrics.hip.toFixed(0)}°`]
+  ];
+  pills.forEach(([lbl, val], idx) => {
+    const x = 42 + idx * 178;
+    g.fillStyle = '#161f1a';
+    g.fillRect(x, 128, 164, 72);
+    g.strokeStyle = '#28362e';
+    g.lineWidth = 1.5;
+    g.strokeRect(x, 128, 164, 72);
+    g.fillStyle = '#98a89f';
+    g.font = '600 13px system-ui, sans-serif';
+    g.fillText(lbl, x + 14, 152);
+    g.fillStyle = '#4ade80';
+    g.font = '800 24px ui-monospace, monospace';
+    g.fillText(val, x + 14, 184);
+  });
+
+  // Top 4 Priority Adjustments
+  g.fillStyle = '#f1f5f2';
+  g.font = '700 17px system-ui, sans-serif';
+  g.fillText('Prioritized Workshop Adjustments', 42, 236);
+  recs.slice(0, 4).forEach((r, idx) => {
+    const y = 256 + idx * 62;
+    g.fillStyle = '#161f1a';
+    g.fillRect(42, y, 876, 52);
+    g.fillStyle = '#2fb373';
+    g.fillRect(42, y, 5, 52);
+    g.fillStyle = '#f1f5f2';
+    g.font = '700 15px system-ui, sans-serif';
+    g.fillText(`Step ${r.stepNumber} · ${r.headline}`, 60, y + 23);
+    g.fillStyle = '#98a89f';
+    g.font = '500 13px system-ui, sans-serif';
+    g.fillText(`${r.area}${r.preventsLabels?.length ? ' · Prevents: ' + r.preventsLabels.slice(0, 2).join(', ') : ''}`, 60, y + 42);
+  });
+
+  const link = document.createElement('a');
+  link.download = `velofit-card-${new Date().toISOString().slice(0, 10)}.png`;
+  link.href = c.toDataURL('image/png');
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  showToast('Saved Fit Summary Card PNG!', 'success');
+}
+
 // =========================================================================
-// DYNAMIC VIDEO PLAYBACK & SCRUBBER (v3.0)
+// DYNAMIC VIDEO PLAYBACK & UNIFIED CANVAS SCRUBBER (v4.0)
 // =========================================================================
 function stopDynamicPlayback() {
   state.dynamicPlaying = false;
@@ -864,14 +974,23 @@ function renderDynamicView() {
 
   const idx = Math.max(0, Math.min(clip.frames.length - 1, state.dynamicFrameIdx));
   state.dynamicFrameIdx = idx;
+  const frame = clip.frames[idx];
 
-  const vidCanvas = document.getElementById('dynamic-video-canvas');
+  // Unified Canvas: push the active video frame & its landmarks straight into the main interactive #fit-canvas
+  if (frame) {
+    state.photoImage = frame.image;
+    state.photoWidth = clip.width;
+    state.photoHeight = clip.height;
+    state.landmarks = cloneLandmarks(frame.landmarks);
+    syncEditorData();
+    renderLiveAngles();
+  }
+
   const graphCanvas = document.getElementById('dynamic-graph-canvas');
   const scrubber = document.getElementById('vid-scrubber');
   const readout = document.getElementById('vid-frame-readout');
   const strip = document.getElementById('dynamic-metrics-strip');
 
-  drawDynamicFrame(vidCanvas, clip, idx);
   drawAngleGraph(graphCanvas, clip.summary, idx);
 
   if (scrubber) {
@@ -879,15 +998,25 @@ function renderDynamicView() {
     scrubber.value = String(idx);
   }
   if (readout) {
-    readout.textContent = `${idx + 1}/${clip.frames.length}`;
+    const tag =
+      idx === clip.summary?.bdcIndex
+        ? ' · BDC'
+        : idx === clip.summary?.tdcIndex
+          ? ' · TDC'
+          : idx === clip.summary?.threeOclockIndex
+            ? " · 3 o'clock"
+            : '';
+    readout.textContent = `${idx + 1}/${clip.frames.length}${tag}`;
   }
   if (strip && clip.summary) {
     const s = clip.summary;
+    const kopsTxt = s.kopsStatus === 'forward' ? 'Ahead' : s.kopsStatus === 'behind' ? 'Behind' : 'Neutral';
     strip.innerHTML = `
       <div class="vf-angle-pill"><span class="vf-card-subtitle">BDC Knee</span><strong class="vf-mono">${s.bdcMetrics.kneeFlex.toFixed(0)}°</strong><span class="vf-card-subtitle">30–40°</span></div>
       <div class="vf-angle-pill"><span class="vf-card-subtitle">TDC Hip</span><strong class="vf-mono">${s.tdcMetrics.hip.toFixed(0)}°</strong><span class="vf-card-subtitle">45–65°</span></div>
-      <div class="vf-angle-pill"><span class="vf-card-subtitle">Ankle Range</span><strong class="vf-mono">${s.ankleRangeDeg.toFixed(0)}°</strong><span class="vf-card-subtitle">&lt;25°</span></div>
-      <div class="vf-angle-pill"><span class="vf-card-subtitle">Hip Bounce</span><strong class="vf-mono">${s.hipBouncePct.toFixed(1)}%</strong><span class="vf-card-subtitle">&lt;2.2%</span></div>
+      <div class="vf-angle-pill"><span class="vf-card-subtitle">3h KOPS</span><strong class="vf-mono">${kopsTxt}</strong><span class="vf-card-subtitle">Fore-Aft</span></div>
+      <div class="vf-angle-pill"><span class="vf-card-subtitle">Ankle</span><strong class="vf-mono">${s.ankleRangeDeg.toFixed(0)}°</strong><span class="vf-card-subtitle">&lt;25°</span></div>
+      <div class="vf-angle-pill"><span class="vf-card-subtitle">Bounce</span><strong class="vf-mono">${s.hipBouncePct.toFixed(1)}%</strong><span class="vf-card-subtitle">${s.cadenceRpm ? s.cadenceRpm + ' RPM' : '&lt;3.2%'}</span></div>
     `;
   }
 }
@@ -1680,9 +1809,23 @@ async function boot() {
   document.getElementById('back-step1-btn').addEventListener('click', () => goToStep(1));
   document.getElementById('analyze-fit-btn').addEventListener('click', () => goToStep(3));
 
+  // Step 1 Video vs Photo Mode Switcher (Above the fold)
+  const setCaptureMode = (mode) => {
+    const isVid = mode === 'video';
+    const vTab = document.getElementById('mode-tab-video');
+    const pTab = document.getElementById('mode-tab-photo');
+    document.getElementById('capture-video-card')?.classList.toggle('vf-hidden', !isVid);
+    document.getElementById('capture-photo-card')?.classList.toggle('vf-hidden', isVid);
+    if (vTab) { vTab.classList.toggle('active', isVid); vTab.setAttribute('aria-selected', String(isVid)); }
+    if (pTab) { pTab.classList.toggle('active', !isVid); pTab.setAttribute('aria-selected', String(!isVid)); }
+  };
+  document.getElementById('mode-tab-video')?.addEventListener('click', () => setCaptureMode('video'));
+  document.getElementById('mode-tab-photo')?.addEventListener('click', () => setCaptureMode('photo'));
+
   // Step 3 controls
   document.getElementById('edit-pins-btn').addEventListener('click', () => goToStep(2));
   document.getElementById('copy-report-btn').addEventListener('click', copyReportSummary);
+  document.getElementById('download-card-btn')?.addEventListener('click', downloadFitCardPng);
   document.getElementById('save-fit-btn').addEventListener('click', openSaveFitModal);
   document.getElementById('compare-prev-btn').addEventListener('click', async () => {
     const bikeId = state.lastSavedBikeId || state.activeBikeId;
@@ -1690,13 +1833,18 @@ async function boot() {
     if (bikeId && historyCtrl) await historyCtrl.openBikeComparison(bikeId);
   });
 
-  // Clickable pain badges in Step 3 -> jump to Tab 3
+  // Clickable pain badges + workshop checkboxes in Step 3
   document.getElementById('recommendations-list').addEventListener('click', (e) => {
     const badge = e.target.closest('[data-pain-jump]');
     if (!badge) return;
     const pid = badge.getAttribute('data-pain-jump');
-    selectPain(pid);
+    selectPain(pid, { openModal: true });
     switchTab('pain');
+  });
+  document.getElementById('recommendations-list').addEventListener('change', (e) => {
+    const chk = e.target.closest('.vf-rec-check');
+    if (!chk) return;
+    chk.closest('.vf-rec-card')?.classList.toggle('is-done', chk.checked);
   });
 
   // Save Fit Modal controls

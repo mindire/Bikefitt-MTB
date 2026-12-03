@@ -66,7 +66,8 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
         frames.push({
           timeSec: t,
           image: frameCanvas,
-          landmarks: res.landmarks,
+          landmarks: refineYellowTapeMarkers(res.landmarks, frameCanvas),
+          extraLandmarks: res.extraLandmarks || null,
           facingRight: detectedFacing
         });
       }
@@ -94,6 +95,63 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
     video.src = '';
     try { URL.revokeObjectURL(url); } catch (_) {}
   }
+}
+
+/**
+ * Optional Painter's Tape Auto-Snap:
+ * Searches a 20px radius around each AI joint prediction for a bright yellow/neon tape dot
+ * and gently snaps the joint to the exact tape centroid if a clear cluster (>= 10 px) is found.
+ */
+export function refineYellowTapeMarkers(landmarks, canvasEl) {
+  if (!landmarks || !canvasEl || typeof canvasEl.getContext !== 'function') return landmarks;
+  const w = canvasEl.width;
+  const h = canvasEl.height;
+  if (!w || !h) return landmarks;
+  const ctx = canvasEl.getContext('2d', { willReadFrequently: true });
+  const radius = Math.max(12, Math.round(Math.min(w, h) * 0.035));
+  const out = {};
+
+  for (const k of LANDMARK_ORDER) {
+    const pt = landmarks[k];
+    if (!pt) continue;
+    out[k] = { ...pt };
+    try {
+      const cx = Math.round(pt.x * w);
+      const cy = Math.round(pt.y * h);
+      const sx = Math.max(0, cx - radius);
+      const sy = Math.max(0, cy - radius);
+      const sw = Math.min(w - sx, radius * 2);
+      const sh = Math.min(h - sy, radius * 2);
+      if (sw < 4 || sh < 4) continue;
+
+      const data = ctx.getImageData(sx, sy, sw, sh).data;
+      let sumX = 0;
+      let sumY = 0;
+      let count = 0;
+      for (let py = 0; py < sh; py++) {
+        for (let px = 0; px < sw; px++) {
+          const idx = (py * sw + px) * 4;
+          const r = data[idx];
+          const g = data[idx + 1];
+          const b = data[idx + 2];
+          // Bright yellow / neon chartreuse painter's tape signature
+          if (r > 185 && g > 170 && b < 115 && (r - b) > 85 && (g - b) > 75) {
+            sumX += sx + px;
+            sumY += sy + py;
+            count += 1;
+          }
+        }
+      }
+      if (count >= 10 && count <= sw * sh * 0.45) {
+        out[k].x = Math.max(0.02, Math.min(0.98, (sumX / count) / w));
+        out[k].y = Math.max(0.02, Math.min(0.98, (sumY / count) / h));
+        out[k].tapeLocked = true;
+      }
+    } catch (_) {
+      // Ignore canvas readback restrictions
+    }
+  }
+  return out;
 }
 
 /**
@@ -144,7 +202,8 @@ export async function analyzeCapturedFrames(rawFrames, width, height, poseServic
       frames.push({
         timeSec: rf.timeSec,
         image: rf.image,
-        landmarks: res.landmarks,
+        landmarks: refineYellowTapeMarkers(res.landmarks, rf.image),
+        extraLandmarks: res.extraLandmarks || null,
         facingRight: detectedFacing
       });
     }

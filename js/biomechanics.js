@@ -732,8 +732,10 @@ export function computeDynamicSummary(
   let minAnkleY = Infinity;
   let minHipY = Infinity;
   let maxHipY = -Infinity;
-  let minShinPitch = Infinity;
-  let maxShinPitch = -Infinity;
+  let minAnkleAngle = Infinity;
+  let maxAnkleAngle = -Infinity;
+  let maxForwardAnkleX = -Infinity;
+  let threeOclockIndex = 0;
 
   for (let i = 0; i < frames.length; i++) {
     const f = frames[i];
@@ -742,15 +744,20 @@ export function computeDynamicSummary(
     const m = computeMetrics(f.landmarks, photoWidth, photoHeight, face);
 
     const ankleY = f.landmarks.ankle?.y ?? 0.5;
+    const ankleX = f.landmarks.ankle?.x ?? 0.5;
     const hipY = f.landmarks.hip?.y ?? 0.5;
     const knee = f.landmarks.knee;
     const ankle = f.landmarks.ankle;
-    // Shin pitch proxy for ankle range when foot_index isn't tracked separately
-    const shinPitch =
-      knee && ankle
-        ? Math.atan2((ankle.y - knee.y) * photoHeight, (ankle.x - knee.x) * photoWidth * (face ? 1 : -1)) *
-          (180 / Math.PI)
-        : 90;
+    const foot = f.extraLandmarks?.foot || f.landmarks.foot || null;
+
+    // True Knee->Ankle->FootIndex angle when available; otherwise shin-pitch proxy
+    const ankleAngle =
+      knee && ankle && foot
+        ? angleBetween(knee, ankle, foot, photoWidth, photoHeight)
+        : knee && ankle
+          ? Math.atan2((ankle.y - knee.y) * photoHeight, (ankle.x - knee.x) * photoWidth * (face ? 1 : -1)) *
+            (180 / Math.PI)
+          : 90;
 
     if (ankleY > maxAnkleY) {
       maxAnkleY = ankleY;
@@ -760,10 +767,15 @@ export function computeDynamicSummary(
       minAnkleY = ankleY;
       tdcIndex = series.length;
     }
+    const forwardX = face ? ankleX : 1 - ankleX;
+    if (forwardX > maxForwardAnkleX) {
+      maxForwardAnkleX = forwardX;
+      threeOclockIndex = series.length;
+    }
     if (hipY < minHipY) minHipY = hipY;
     if (hipY > maxHipY) maxHipY = hipY;
-    if (shinPitch < minShinPitch) minShinPitch = shinPitch;
-    if (shinPitch > maxShinPitch) maxShinPitch = shinPitch;
+    if (ankleAngle < minAnkleAngle) minAnkleAngle = ankleAngle;
+    if (ankleAngle > maxAnkleAngle) maxAnkleAngle = ankleAngle;
 
     series.push({
       frameIndex: i,
@@ -774,7 +786,8 @@ export function computeDynamicSummary(
       shoulder: m.shoulder,
       elbow: m.elbow,
       ankleY: Math.round(ankleY * 1000) / 1000,
-      hipY: Math.round(hipY * 1000) / 1000
+      hipY: Math.round(hipY * 1000) / 1000,
+      hasFoot: Boolean(foot)
     });
   }
 
@@ -796,6 +809,31 @@ export function computeDynamicSummary(
   }
   if (bdcIndices.length === 0) bdcIndices.push(bdcIndex);
   if (tdcIndices.length === 0) tdcIndices.push(tdcIndex);
+
+  // Live cadence (RPM) from average interval between consecutive BDC strokes
+  let cadenceRpm = null;
+  if (bdcIndices.length >= 2) {
+    const firstT = series[bdcIndices[0]].timeSec;
+    const lastT = series[bdcIndices[bdcIndices.length - 1]].timeSec;
+    const dt = lastT - firstT;
+    if (dt > 0.35) {
+      const rpm = Math.round(((bdcIndices.length - 1) / dt) * 60);
+      if (rpm >= 35 && rpm <= 140) cadenceRpm = rpm;
+    }
+  }
+
+  // 3 o'clock KOPS (Knee-Over-Pedal-Spindle) fore-aft evaluation
+  const threeFrame = frames[series[threeOclockIndex]?.frameIndex ?? threeOclockIndex];
+  let kopsOffsetPct = null;
+  let kopsStatus = 'neutral';
+  if (threeFrame?.landmarks?.knee && threeFrame?.landmarks?.ankle) {
+    const face = typeof threeFrame.facingRight === 'boolean' ? threeFrame.facingRight : facingRight;
+    const pedalRefX = threeFrame.extraLandmarks?.foot?.x ?? threeFrame.landmarks.ankle.x;
+    const rawDiff = (threeFrame.landmarks.knee.x - pedalRefX) * (face ? 1 : -1);
+    kopsOffsetPct = Math.round(rawDiff * 1000) / 10; // positive = knee ahead of pedal spindle
+    if (kopsOffsetPct > 3.5) kopsStatus = 'forward';
+    else if (kopsOffsetPct < -4.5) kopsStatus = 'behind';
+  }
 
   const avgMetric = (indices, key) => {
     const sum = indices.reduce((acc, idx) => acc + (series[idx]?.[key] ?? 0), 0);
@@ -829,7 +867,9 @@ export function computeDynamicSummary(
     if (avg > smoothMaxHipY) smoothMaxHipY = avg;
   }
   const hipBouncePct = Math.round(Math.max(0, (smoothMaxHipY - smoothMinHipY) * 100) * 10) / 10;
-  const ankleRangeDeg = Math.round(Math.min(45, Math.max(0, (maxShinPitch - minShinPitch) * 0.45)) * 10) / 10;
+  const usedTrueFoot = series.some((s) => s.hasFoot);
+  const rawAnkleSpan = Math.max(0, maxAnkleAngle - minAnkleAngle);
+  const ankleRangeDeg = Math.round(Math.min(45, usedTrueFoot ? rawAnkleSpan : rawAnkleSpan * 0.45) * 10) / 10;
 
   // Dynamic clinical alerts
   const alerts = [];
@@ -848,6 +888,24 @@ export function computeDynamicSummary(
       title: `Dynamic BDC knee too flexed (${bdc.kneeFlex.toFixed(0)}° > 40° target)`,
       detail: 'Excessive knee bend under load increases patellofemoral compression. Raise saddle 5–10 mm.',
       painId: 'knee_front'
+    });
+  }
+
+  if (kopsStatus === 'forward') {
+    alerts.push({
+      code: 'DYN_KOPS_FORWARD',
+      severity: 'borderline',
+      title: `3 o'clock KOPS: Knee ahead of pedal spindle (+${kopsOffsetPct.toFixed(1)}%)`,
+      detail: 'Forward knee tracking increases front-knee shear & hand weight. Slide saddle rearward 5–8 mm (and re-check saddle height).',
+      painId: 'knee_front'
+    });
+  } else if (kopsStatus === 'behind') {
+    alerts.push({
+      code: 'DYN_KOPS_BEHIND',
+      severity: 'borderline',
+      title: `3 o'clock KOPS: Knee behind pedal spindle (${kopsOffsetPct.toFixed(1)}%)`,
+      detail: 'Saddle may be set too far back, stretching reach & hamstrings. Slide saddle forward 5 mm if comfortable.',
+      painId: 'knee_back'
     });
   }
 
@@ -881,17 +939,32 @@ export function computeDynamicSummary(
     });
   }
 
+  if (cadenceRpm !== null && cadenceRpm < 70) {
+    alerts.push({
+      code: 'DYN_LOW_CADENCE',
+      severity: 'borderline',
+      title: `Low cadence grinding (${cadenceRpm} RPM)`,
+      detail: 'Pedaling below 70 RPM multiplies patellofemoral force. Shift to an easier gear and aim for 80–95 RPM.',
+      painId: 'knee_front'
+    });
+  }
+
   return {
     mode: 'dynamic',
     bikeType,
     frameCount: series.length,
     strokeCount,
+    cadenceRpm,
+    kopsOffsetPct,
+    kopsStatus,
+    threeOclockIndex,
     bdcIndex,
     tdcIndex,
     bdcMetrics,
     tdcMetrics,
     hipBouncePct,
     ankleRangeDeg,
+    usedTrueFoot,
     alerts,
     series
   };

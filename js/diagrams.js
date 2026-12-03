@@ -67,7 +67,7 @@ const CLOSEUP_PAIN = {
   low_back:      { img: './images/closeup-back-neck.jpg',   x: 70.0, y: 72.0, tag: 'Lower Back (Lumbar)',          angle: 'Target: 45°–55° Torso · <3.2% Hip Bounce' },
   neck_shoulder: { img: './images/closeup-back-neck.jpg',   x: 47.0, y: 24.0, tag: 'Neck & Upper Shoulders',       angle: 'Target: 80°–90° Shoulder · 15°–25° Elbow' },
   hands_wrists:  { img: './images/closeup-hands-wrist.jpg', x: 54.0, y: 55.0, tag: 'Hands & Wrists (Ulnar Nerve)', angle: 'Target: Level Saddle (0° to −1°) · 15°–25° Elbow' },
-  saddle_area:   { img: './images/cyclist-anatomy-base.jpg',x: 39.5, y: 39.0, tag: 'Saddle / Sit-Bone Area',       angle: 'Target: 0° to −2° Saddle Tilt · No Hip Rocking' },
+  saddle_area:   { img: './images/closeup-saddle.jpg',      x: 45.0, y: 62.0, tag: 'Saddle / Sit-Bone Area',       angle: 'Target: 0° to −2° Saddle Tilt · No Hip Rocking' },
   foot_achilles: { img: './images/closeup-foot-ankle.jpg',  x: 42.5, y: 63.0, tag: 'Foot & Achilles Tendon',       angle: 'Target: <25° Ankle Range · Rearward Cleats' }
 };
 

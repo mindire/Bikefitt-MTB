@@ -296,6 +296,18 @@ export function createCameraController(elements, callbacks = {}) {
     }, 1000);
   }
 
+  function handleOrientation(e) {
+    const line = document.getElementById('camera-level-line');
+    const badge = document.getElementById('camera-level-badge');
+    if (!line || !badge) return;
+    const tilt = typeof e.gamma === 'number' ? Math.round(e.gamma * 10) / 10 : null;
+    if (tilt === null) return;
+    const isLevel = Math.abs(tilt) <= 2.5;
+    line.setAttribute('stroke', isLevel ? '#2fb373' : '#f59e0b');
+    badge.textContent = isLevel ? `LEVEL (${tilt.toFixed(0)}°)` : `TILT ${tilt.toFixed(0)}°`;
+    badge.setAttribute('fill', isLevel ? '#4ade80' : '#fbbf24');
+  }
+
   function open(initialTimerSec, openMode = 'photo') {
     mode = openMode === 'video' ? 'video' : 'photo';
     if (initialTimerSec && [5, 10, 15].includes(initialTimerSec)) {
@@ -320,10 +332,16 @@ export function createCameraController(elements, callbacks = {}) {
     updateBeepButton();
     modal.classList.remove('vf-hidden');
     modal.setAttribute('aria-hidden', 'false');
+    try {
+      window.addEventListener('deviceorientation', handleOrientation);
+    } catch (_) {}
     startStream();
   }
 
   function close() {
+    try {
+      window.removeEventListener('deviceorientation', handleOrientation);
+    } catch (_) {}
     cancelCountdown();
     stopTracks();
     modal.classList.add('vf-hidden');

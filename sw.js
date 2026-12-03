@@ -1,11 +1,11 @@
-const SHELL_CACHE = 'velofit-shell-v16';
+const SHELL_CACHE = 'velofit-shell-v17';
 const AI_CACHE = 'velofit-ai-v1';
 
 const SHELL_ASSETS = [
   './',
   './index.html',
   './manifest.json',
-  './css/styles.css?v=16',
+  './css/styles.css?v=17',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
@@ -29,8 +29,9 @@ const SHELL_ASSETS = [
   './images/closeup-back-neck.jpg',
   './images/closeup-hands-wrist.jpg',
   './images/closeup-foot-ankle.jpg',
+  './images/closeup-saddle.jpg',
   './js/history-ui.js',
-  './js/app.js?v=16'
+  './js/app.js?v=17'
 ];
 
 self.addEventListener('install', (event) => {

@@ -479,6 +479,20 @@ export function mapPoseToVeloFitLandmarks(result, imageWidth = 1, imageHeight = 
 
   const { hints } = evaluatePhotoSanity(pose, cameraSide, facingRight, imageWidth, imageHeight);
 
+  const sideMap = SIDE_INDICES[cameraSide];
+  const rawHeel = pose[sideMap.heel];
+  const rawFoot = pose[sideMap.foot];
+  const extraLandmarks = {
+    heel:
+      rawHeel && Number.isFinite(rawHeel.x) && Number.isFinite(rawHeel.y)
+        ? { x: clamp(rawHeel.x, 0.02, 0.98), y: clamp(rawHeel.y, 0.02, 0.98), visibility: clamp(finiteOr(rawHeel.visibility, 0), 0, 1) }
+        : null,
+    foot:
+      rawFoot && Number.isFinite(rawFoot.x) && Number.isFinite(rawFoot.y)
+        ? { x: clamp(rawFoot.x, 0.02, 0.98), y: clamp(rawFoot.y, 0.02, 0.98), visibility: clamp(finiteOr(rawFoot.visibility, 0), 0, 1) }
+        : null,
+  };
+
   return {
     status,
     cameraSide,
@@ -486,6 +500,7 @@ export function mapPoseToVeloFitLandmarks(result, imageWidth = 1, imageHeight = 
     facingRight,
     isMirroredOrAmbiguous,
     landmarks,
+    extraLandmarks,
     avgConfidence,
     validCount,
     hints,
