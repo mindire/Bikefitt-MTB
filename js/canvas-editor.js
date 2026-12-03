@@ -182,7 +182,11 @@ export function createCanvasEditor(canvas, callbacks = {}) {
     if (callbacks.onUndoStateChange) callbacks.onUndoStateChange(undoStack.length > 0);
   }
 
-  function resize() {
+  let lastParentW = 0;
+  let lastTargetH = 0;
+  let lastDpr = 0;
+
+  function resize(force = false) {
     if (!canvas.parentElement) return;
     const parentW = Math.max(260, canvas.parentElement.clientWidth || 600);
     const aspect = photoHeight / Math.max(1, photoWidth);
@@ -191,11 +195,16 @@ export function createCanvasEditor(canvas, callbacks = {}) {
     const targetH = Math.min(maxH, Math.max(260, Math.round(parentW * aspect)));
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
-    canvas.style.width = `${parentW}px`;
-    canvas.style.height = `${targetH}px`;
-    canvas.width = Math.round(parentW * dpr);
-    canvas.height = Math.round(targetH * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (force || parentW !== lastParentW || targetH !== lastTargetH || dpr !== lastDpr) {
+      lastParentW = parentW;
+      lastTargetH = targetH;
+      lastDpr = dpr;
+      canvas.style.width = `${parentW}px`;
+      canvas.style.height = `${targetH}px`;
+      canvas.width = Math.round(parentW * dpr);
+      canvas.height = Math.round(targetH * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
     drawRect = computeAspectDrawRect(parentW, targetH, photoWidth, photoHeight);
   }
 

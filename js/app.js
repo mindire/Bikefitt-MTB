@@ -38,8 +38,8 @@ import {
 import { createDemoRider, getDefaultLandmarks } from './demo-generator.js';
 import { POSE_STATES, createPoseService } from './pose-service.js?v=21';
 import { compressPhotoForStorage, storage } from './storage.js';
-import { createCanvasEditor, loadNormalizedImage } from './canvas-editor.js';
-import { createCameraController } from './camera.js?v=21';
+import { createCanvasEditor, loadNormalizedImage } from './canvas-editor.js?v=22';
+import { createCameraController } from './camera.js?v=22';
 import { createHistoryController } from './history-ui.js';
 import {
   analyzeCapturedFrames,
@@ -50,7 +50,7 @@ import {
   drawAngleGraph,
   drawDynamicFrame,
   refineYellowTapeMarkers
-} from './video-analyzer.js?v=21';
+} from './video-analyzer.js?v=22';
 import {
   renderInteractivePainMap,
   renderPainZoneSvg,
@@ -961,14 +961,28 @@ function downloadFitCardPng() {
 function stopDynamicPlayback() {
   state.dynamicPlaying = false;
   if (state.dynamicTimerId !== null) {
-    clearInterval(state.dynamicTimerId);
+    cancelAnimationFrame(state.dynamicTimerId);
     state.dynamicTimerId = null;
   }
   const btn = document.getElementById('vid-play-btn');
   if (btn) btn.textContent = 'Play';
 }
 
-function renderDynamicView() {
+function renderDynamicMetricsStrip(clip) {
+  const strip = document.getElementById('dynamic-metrics-strip');
+  if (!strip || !clip?.summary) return;
+  const s = clip.summary;
+  const kopsTxt = s.kopsStatus === 'forward' ? 'Ahead' : s.kopsStatus === 'behind' ? 'Behind' : 'Neutral';
+  strip.innerHTML = `
+    <div class="vf-angle-pill"><span class="vf-card-subtitle">BDC Knee</span><strong class="vf-mono">${s.bdcMetrics.kneeFlex.toFixed(0)}°</strong><span class="vf-card-subtitle">30–40°</span></div>
+    <div class="vf-angle-pill"><span class="vf-card-subtitle">TDC Hip</span><strong class="vf-mono">${s.tdcMetrics.hip.toFixed(0)}°</strong><span class="vf-card-subtitle">45–65°</span></div>
+    <div class="vf-angle-pill"><span class="vf-card-subtitle">3h KOPS</span><strong class="vf-mono">${kopsTxt}</strong><span class="vf-card-subtitle">Fore-Aft</span></div>
+    <div class="vf-angle-pill"><span class="vf-card-subtitle">Ankle</span><strong class="vf-mono">${s.ankleRangeDeg.toFixed(0)}°</strong><span class="vf-card-subtitle">&lt;25°</span></div>
+    <div class="vf-angle-pill"><span class="vf-card-subtitle">Bounce</span><strong class="vf-mono">${s.hipBouncePct.toFixed(1)}%</strong><span class="vf-card-subtitle">${s.cadenceRpm ? s.cadenceRpm + ' RPM' : '&lt;3.2%'}</span></div>
+  `;
+}
+
+function renderDynamicView({ lightweight = false } = {}) {
   const clip = state.dynamicClip;
   const panel = document.getElementById('dynamic-video-panel');
   if (!clip || !panel) return;
@@ -985,13 +999,14 @@ function renderDynamicView() {
     state.photoHeight = clip.height;
     state.landmarks = cloneLandmarks(frame.landmarks);
     syncEditorData();
-    renderLiveAngles();
+    if (!lightweight || idx % 2 === 0) {
+      renderLiveAngles();
+    }
   }
 
   const graphCanvas = document.getElementById('dynamic-graph-canvas');
   const scrubber = document.getElementById('vid-scrubber');
   const readout = document.getElementById('vid-frame-readout');
-  const strip = document.getElementById('dynamic-metrics-strip');
 
   drawAngleGraph(graphCanvas, clip.summary, idx);
 
@@ -1009,17 +1024,6 @@ function renderDynamicView() {
             ? " · 3 o'clock"
             : '';
     readout.textContent = `${idx + 1}/${clip.frames.length}${tag}`;
-  }
-  if (strip && clip.summary) {
-    const s = clip.summary;
-    const kopsTxt = s.kopsStatus === 'forward' ? 'Ahead' : s.kopsStatus === 'behind' ? 'Behind' : 'Neutral';
-    strip.innerHTML = `
-      <div class="vf-angle-pill"><span class="vf-card-subtitle">BDC Knee</span><strong class="vf-mono">${s.bdcMetrics.kneeFlex.toFixed(0)}°</strong><span class="vf-card-subtitle">30–40°</span></div>
-      <div class="vf-angle-pill"><span class="vf-card-subtitle">TDC Hip</span><strong class="vf-mono">${s.tdcMetrics.hip.toFixed(0)}°</strong><span class="vf-card-subtitle">45–65°</span></div>
-      <div class="vf-angle-pill"><span class="vf-card-subtitle">3h KOPS</span><strong class="vf-mono">${kopsTxt}</strong><span class="vf-card-subtitle">Fore-Aft</span></div>
-      <div class="vf-angle-pill"><span class="vf-card-subtitle">Ankle</span><strong class="vf-mono">${s.ankleRangeDeg.toFixed(0)}°</strong><span class="vf-card-subtitle">&lt;25°</span></div>
-      <div class="vf-angle-pill"><span class="vf-card-subtitle">Bounce</span><strong class="vf-mono">${s.hipBouncePct.toFixed(1)}%</strong><span class="vf-card-subtitle">${s.cadenceRpm ? s.cadenceRpm + ' RPM' : '&lt;3.2%'}</span></div>
-    `;
   }
 }
 
@@ -1049,6 +1053,7 @@ function activateDynamicClip(clip, bannerText) {
   };
   updateFacingButton();
   setAiBanner('SNAPPED_HIGH', bannerText);
+  renderDynamicMetricsStrip(clip);
   goToStep(2);
   requestAnimationFrame(() => renderDynamicView());
 }
@@ -1058,13 +1063,15 @@ async function handleVideoUpload(file) {
   const progBar = document.getElementById('video-progress-bar');
   const progPct = document.getElementById('video-progress-pct');
   const progTxt = document.getElementById('video-progress-text');
+  const enableTapeSnap = Boolean(document.getElementById('ai-tape-toggle')?.checked);
 
   if (progWrap) progWrap.classList.remove('vf-hidden');
   try {
     const clip = await analyzeVideoFile(file, poseService, {
-      fps: 12,
-      maxSeconds: 6,
+      fps: 15,
+      maxSeconds: 5,
       bikeType: state.bikeType,
+      enableTapeSnap,
       onProgress: (ratio, cur, total) => {
         const pct = Math.round(ratio * 100);
         if (progBar) progBar.style.width = `${pct}%`;
@@ -1075,7 +1082,7 @@ async function handleVideoUpload(file) {
     if (progWrap) progWrap.classList.add('vf-hidden');
     activateDynamicClip(
       clip,
-      `Dynamic 12 fps AI analyzed ${clip.frames.length} frames — auto-jumped to BDC (6 o'clock).`
+      `Dynamic ${clip.fps} fps AI analyzed ${clip.frames.length} frames — auto-jumped to BDC (6 o'clock).`
     );
   } catch (err) {
     if (progWrap) progWrap.classList.add('vf-hidden');
@@ -1088,12 +1095,14 @@ async function handleLiveVideoFrames({ frames, width, height, fps }) {
   const progBar = document.getElementById('video-progress-bar');
   const progPct = document.getElementById('video-progress-pct');
   const progTxt = document.getElementById('video-progress-text');
+  const enableTapeSnap = Boolean(document.getElementById('ai-tape-toggle')?.checked);
 
   if (progWrap) progWrap.classList.remove('vf-hidden');
   try {
     const clip = await analyzeCapturedFrames(frames, width, height, poseService, {
       fps,
       bikeType: state.bikeType,
+      enableTapeSnap,
       onProgress: (ratio, cur, total) => {
         const pct = Math.round(ratio * 100);
         if (progBar) progBar.style.width = `${pct}%`;
@@ -1104,7 +1113,7 @@ async function handleLiveVideoFrames({ frames, width, height, fps }) {
     if (progWrap) progWrap.classList.add('vf-hidden');
     activateDynamicClip(
       clip,
-      `Solo 6s recording analyzed (${clip.frames.length} frames) — auto-jumped to BDC (6 o'clock).`
+      `Solo ${clip.fps} fps recording analyzed (${clip.frames.length} frames) — auto-jumped to BDC (6 o'clock).`
     );
   } catch (err) {
     if (progWrap) progWrap.classList.add('vf-hidden');
@@ -1641,6 +1650,15 @@ async function boot() {
       onVideoCapture: (blob) => handleVideoUpload(blob),
       onVideoFramesCapture: (payload) => handleLiveVideoFrames(payload),
       onRearFramesCapture: (payload) => handleRearViewFrames(payload),
+      onRequestNativeCamera: (camMode) => {
+        const inputId =
+          camMode === 'rear'
+            ? 'rear-video-input'
+            : camMode === 'video'
+              ? 'video-camera-input'
+              : 'camera-input';
+        document.getElementById(inputId)?.click();
+      },
       onTimerChange: (sec) => storage.savePreferences({ timerSec: sec })
     }
   );
@@ -1827,19 +1845,44 @@ async function boot() {
     );
   });
   document.getElementById('vid-play-btn')?.addEventListener('click', () => {
-    if (!state.dynamicClip) return;
+    if (!state.dynamicClip || state.dynamicClip.frames.length < 2) return;
     if (state.dynamicPlaying) {
       stopDynamicPlayback();
       return;
     }
     state.dynamicPlaying = true;
     document.getElementById('vid-play-btn').textContent = 'Pause';
-    const intervalMs = Math.max(40, Math.round((1000 / (state.dynamicClip.fps || 12)) / state.dynamicSpeed));
-    state.dynamicTimerId = setInterval(() => {
-      if (!state.dynamicClip) return stopDynamicPlayback();
-      state.dynamicFrameIdx = (state.dynamicFrameIdx + 1) % state.dynamicClip.frames.length;
-      renderDynamicView();
-    }, intervalMs);
+    const frames = state.dynamicClip.frames;
+    const totalFrames = frames.length;
+    const fallbackStepMs = 1000 / Math.max(5, state.dynamicClip.fps || 15);
+    const firstT = Number.isFinite(frames[0]?.timeSec) ? frames[0].timeSec : 0;
+    const lastT = Number.isFinite(frames[totalFrames - 1]?.timeSec) ? frames[totalFrames - 1].timeSec : (totalFrames - 1) * (fallbackStepMs / 1000);
+    const clipDurationMs = Math.max(fallbackStepMs * totalFrames, (lastT - firstT) * 1000 + fallbackStepMs);
+
+    const startOffsetMs = Math.max(0, ((frames[state.dynamicFrameIdx]?.timeSec ?? 0) - firstT) * 1000);
+    let lastPerf = performance.now();
+    let playheadMs = startOffsetMs;
+
+    const tick = (now) => {
+      if (!state.dynamicPlaying || !state.dynamicClip) return;
+      const dtMs = Math.min(100, Math.max(0, now - lastPerf));
+      lastPerf = now;
+      playheadMs = (playheadMs + dtMs * state.dynamicSpeed) % clipDurationMs;
+      const targetSec = firstT + playheadMs / 1000;
+
+      let nextIdx = state.dynamicFrameIdx;
+      // Advance smoothly to frame matching playhead timestamp
+      if (targetSec < (frames[nextIdx]?.timeSec ?? 0)) nextIdx = 0;
+      while (nextIdx + 1 < totalFrames && (frames[nextIdx + 1]?.timeSec ?? (nextIdx + 1) * (fallbackStepMs / 1000)) <= targetSec) {
+        nextIdx++;
+      }
+      if (nextIdx !== state.dynamicFrameIdx) {
+        state.dynamicFrameIdx = nextIdx;
+        renderDynamicView({ lightweight: true });
+      }
+      state.dynamicTimerId = requestAnimationFrame(tick);
+    };
+    state.dynamicTimerId = requestAnimationFrame(tick);
   });
   document.getElementById('vid-speed-btn')?.addEventListener('click', () => {
     const speeds = [0.25, 0.5, 1];

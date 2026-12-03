@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="VeloFit" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-180.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
-  <link rel="stylesheet" href="./css/styles.css?v=20" />
+  <link rel="stylesheet" href="./css/styles.css?v=22" />
 </head>
 <body>
   <div class="vf-shell">
@@ -175,7 +175,7 @@
               <span class="vf-card-subtitle">Filming yourself solo?</span>
               <div class="vf-row vf-wrap">
                 <button id="open-video-timer-btn" data-testid="open-video-timer-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">
-                  5s Self-Timer → Record 6s
+                  Solo Camera Studio (5s Clip)
                 </button>
                 <button id="demo-video-btn" data-testid="demo-video-btn" type="button" class="vf-btn vf-btn--ghost vf-btn--sm">
                   Try Dynamic Demo
@@ -188,7 +188,10 @@
                 <input id="ai-heavy-toggle" type="checkbox" />
                 <span><strong>High-Accuracy AI</strong> (30 MB · Wi-Fi)</span>
               </label>
-              <span class="vf-card-subtitle">Auto yellow tape snap ON</span>
+              <label class="vf-row" style="gap:0.4rem;font-size:0.76rem;cursor:pointer;color:var(--color-text-muted);">
+                <input id="ai-tape-toggle" type="checkbox" />
+                <span>Yellow tape snap</span>
+              </label>
             </div>
 
             <!-- Optional 5s Rear-View Check (Pelvic Drop & Knee Tracking) -->
@@ -719,7 +722,7 @@
     </div>
   </div>
 
-  <!-- ==================== SELF-TIMER CAMERA MODAL ==================== -->
+  <!-- ==================== FULL-SCREEN SELF-TIMER CAMERA STUDIO ==================== -->
   <div
     id="camera-modal"
     data-testid="camera-modal"
@@ -727,82 +730,86 @@
     aria-modal="true"
     aria-labelledby="camera-modal-title"
     aria-hidden="true"
-    class="vf-modal-backdrop vf-hidden"
+    class="vf-cam-fullscreen vf-hidden"
   >
-    <div class="vf-modal vf-camera-modal vf-stack-sm">
-      <div class="vf-row-between">
-        <h3 id="camera-modal-title" class="vf-card-title">Self-Timer Side-Profile Camera</h3>
-        <button id="camera-close-btn" data-testid="camera-close-btn" type="button" class="vf-btn vf-btn--ghost vf-btn--sm">
-          Close ✕
-        </button>
+    <div class="vf-cam-topbar">
+      <button id="camera-close-btn" data-testid="camera-close-btn" type="button" class="vf-cam-chip">
+        ✕ Close
+      </button>
+      <div class="vf-cam-title-group">
+        <span id="camera-modal-title" class="vf-cam-title">Solo Video (5s)</span>
+        <span id="camera-level-badge" class="vf-cam-pill">HOLD LEVEL</span>
       </div>
+      <button id="camera-native-btn" type="button" class="vf-cam-chip" title="Open your phone's built-in Camera app instead">
+        Phone Cam
+      </button>
+    </div>
 
-      <div id="camera-stage" class="vf-camera-stage">
-        <div id="camera-frame" class="vf-camera-frame">
-          <video id="camera-video" class="vf-camera-video" autoplay playsinline muted></video>
-          <!-- Live Rotating Gravity Horizon Level -->
-          <div class="vf-camera-level-wrap" aria-hidden="true">
-            <div class="vf-camera-level-ref"></div>
-            <div id="camera-level-line" class="vf-camera-level-line"></div>
-          </div>
-          <!-- Aspect-Preserving Side-View Framing Guide (True Circular Wheels, Never Stretched) -->
-          <svg id="camera-guide-side" class="vf-camera-overlay" viewBox="0 0 400 260" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-            <line x1="36" y1="226" x2="364" y2="226" stroke="rgba(255,255,255,0.45)" stroke-width="1.5" stroke-dasharray="6 5" />
-            <circle cx="114" cy="180" r="46" fill="none" stroke="rgba(255,255,255,0.45)" stroke-width="2" stroke-dasharray="6 4" />
-            <circle cx="286" cy="180" r="46" fill="none" stroke="rgba(255,255,255,0.45)" stroke-width="2" stroke-dasharray="6 4" />
-            <circle cx="114" cy="180" r="3" fill="rgba(255,255,255,0.75)" />
-            <circle cx="286" cy="180" r="3" fill="rgba(255,255,255,0.75)" />
-            <line x1="114" y1="180" x2="286" y2="180" stroke="rgba(255,255,255,0.28)" stroke-width="1.2" stroke-dasharray="4 4" />
-            <circle cx="200" cy="182" r="4" fill="rgba(47,179,115,0.9)" />
-            <line x1="200" y1="182" x2="200" y2="224" stroke="rgba(47,179,115,0.9)" stroke-width="2.5" stroke-linecap="round" />
-          </svg>
-          <!-- Aspect-Preserving Rear-View Framing Guide -->
-          <svg id="camera-guide-rear" class="vf-camera-overlay vf-hidden" viewBox="0 0 300 400" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-            <line x1="150" y1="28" x2="150" y2="372" stroke="rgba(47,179,115,0.85)" stroke-width="2" stroke-dasharray="7 5" />
-            <line x1="78" y1="156" x2="222" y2="156" stroke="rgba(255,255,255,0.68)" stroke-width="1.8" stroke-dasharray="5 4" />
-            <line x1="112" y1="156" x2="112" y2="330" stroke="rgba(255,255,255,0.38)" stroke-width="1.5" stroke-dasharray="4 4" />
-            <line x1="188" y1="156" x2="188" y2="330" stroke="rgba(255,255,255,0.38)" stroke-width="1.5" stroke-dasharray="4 4" />
-          </svg>
-          <div id="camera-countdown" class="vf-camera-countdown vf-hidden"></div>
+    <div id="camera-stage" class="vf-cam-viewport">
+      <video id="camera-video" class="vf-cam-video" autoplay playsinline muted></video>
+      <div id="camera-frame" class="vf-cam-overlay-box">
+        <div class="vf-camera-level-wrap" aria-hidden="true">
+          <div class="vf-camera-level-ref"></div>
+          <div id="camera-level-line" class="vf-camera-level-line"></div>
         </div>
-        <div class="vf-camera-hud-top" aria-hidden="true">
-          <span id="camera-level-badge" class="vf-camera-pill">HOLD LEVEL</span>
-          <span id="camera-lens-badge" class="vf-camera-pill vf-camera-pill--muted">1× Main</span>
-        </div>
-        <div id="camera-overlay-hint" class="vf-camera-hint">
-          Align wheels level · Camera-side crank at 6 o'clock (BDC)
-        </div>
-        <div id="camera-error" class="vf-clinical-note vf-hidden" style="position:absolute;inset:1rem;background:rgba(15,23,42,0.92);color:#f8fafc;text-align:center;z-index:5;"></div>
+        <svg id="camera-guide-side" class="vf-camera-overlay" viewBox="0 0 400 260" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+          <line x1="36" y1="226" x2="364" y2="226" stroke="rgba(255,255,255,0.48)" stroke-width="1.5" stroke-dasharray="6 5" />
+          <circle cx="114" cy="180" r="46" fill="none" stroke="rgba(255,255,255,0.45)" stroke-width="2" stroke-dasharray="6 4" />
+          <circle cx="286" cy="180" r="46" fill="none" stroke="rgba(255,255,255,0.45)" stroke-width="2" stroke-dasharray="6 4" />
+          <circle cx="114" cy="180" r="3" fill="rgba(255,255,255,0.8)" />
+          <circle cx="286" cy="180" r="3" fill="rgba(255,255,255,0.8)" />
+          <line x1="114" y1="180" x2="286" y2="180" stroke="rgba(255,255,255,0.28)" stroke-width="1.2" stroke-dasharray="4 4" />
+          <circle cx="200" cy="182" r="4" fill="rgba(47,179,115,0.95)" />
+          <line x1="200" y1="182" x2="200" y2="224" stroke="rgba(47,179,115,0.95)" stroke-width="2.5" stroke-linecap="round" />
+        </svg>
+        <svg id="camera-guide-rear" class="vf-camera-overlay vf-hidden" viewBox="0 0 300 400" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+          <line x1="150" y1="28" x2="150" y2="372" stroke="rgba(47,179,115,0.9)" stroke-width="2" stroke-dasharray="7 5" />
+          <line x1="78" y1="156" x2="222" y2="156" stroke="rgba(255,255,255,0.72)" stroke-width="1.8" stroke-dasharray="5 4" />
+          <line x1="112" y1="156" x2="112" y2="330" stroke="rgba(255,255,255,0.4)" stroke-width="1.5" stroke-dasharray="4 4" />
+          <line x1="188" y1="156" x2="188" y2="330" stroke="rgba(255,255,255,0.4)" stroke-width="1.5" stroke-dasharray="4 4" />
+        </svg>
       </div>
+      <span id="camera-lens-badge" class="vf-cam-info-badge">1× Main</span>
+      <div id="camera-overlay-hint" class="vf-cam-hint">
+        Align wheels on dashed line · Pedal smoothly for 5s after beep
+      </div>
+      <div id="camera-rec-bar" class="vf-cam-rec-bar vf-hidden" aria-hidden="true">
+        <div id="camera-rec-fill" class="vf-cam-rec-fill"></div>
+      </div>
+      <div id="camera-countdown" class="vf-camera-countdown vf-hidden"></div>
+      <div id="camera-error" class="vf-clinical-note vf-hidden" style="position:absolute;inset:1.25rem;background:rgba(10,14,12,0.92);color:#f8fafc;text-align:center;z-index:6;"></div>
+    </div>
 
-      <!-- Optional Hardware Zoom Row (shown automatically when camera exposes zoom control) -->
-      <div id="camera-zoom-row" class="vf-camera-zoom-row vf-hidden">
-        <button id="camera-zoom-1x" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" style="min-height:30px;padding:0.2rem 0.55rem;">1×</button>
+    <div class="vf-cam-deck">
+      <div id="camera-lens-strip" class="vf-cam-lens-strip vf-hidden">
+        <div id="camera-lens-pills" class="vf-cam-lens-pills" role="group" aria-label="Physical camera lens"></div>
+      </div>
+      <div id="camera-zoom-row" class="vf-cam-zoom-row vf-hidden">
+        <button id="camera-zoom-1x" type="button" class="vf-cam-chip">1×</button>
         <input id="camera-zoom-range" type="range" min="1" max="3" step="0.1" value="1" class="vf-range" aria-label="Camera lens zoom" />
-        <span id="camera-zoom-value" class="vf-mono vf-tabular" style="font-size:0.76rem;min-width:36px;text-align:right;">1.0×</span>
+        <span id="camera-zoom-value" class="vf-mono vf-tabular" style="font-size:0.75rem;color:#fff;min-width:34px;text-align:right;">1.0×</span>
       </div>
 
-      <div class="vf-camera-controls">
-        <div class="vf-row vf-wrap">
-          <button id="camera-flip-btn" data-testid="camera-flip-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">
-            Rear Cam ↻
+      <div class="vf-cam-aux-row">
+        <div class="vf-cam-btn-group">
+          <button id="camera-flip-btn" data-testid="camera-flip-btn" type="button" class="vf-cam-chip">
+            Rear ↻
           </button>
-          <button id="camera-lens-btn" data-testid="camera-lens-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm vf-hidden" title="Switch between physical rear lenses (Main 1× vs Ultra-Wide)">
-            Lens 1/1 ↻
-          </button>
-          <button id="camera-beep-toggle" data-testid="camera-beep-toggle" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" aria-pressed="true">
+          <button id="camera-beep-toggle" data-testid="camera-beep-toggle" type="button" class="vf-cam-chip" aria-pressed="true">
             Sound: On
           </button>
         </div>
 
         <div class="vf-timer-pills" role="group" aria-label="Self-timer seconds">
-          <button id="timer-5s" data-testid="timer-5s" type="button" class="vf-btn vf-btn--secondary vf-btn--sm active" aria-pressed="true">5s</button>
-          <button id="timer-10s" data-testid="timer-10s" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" aria-pressed="false">10s</button>
-          <button id="timer-15s" data-testid="timer-15s" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" aria-pressed="false">15s</button>
+          <button id="timer-5s" data-testid="timer-5s" type="button" class="vf-cam-chip active" aria-pressed="true">5s</button>
+          <button id="timer-10s" data-testid="timer-10s" type="button" class="vf-cam-chip" aria-pressed="false">10s</button>
+          <button id="timer-15s" data-testid="timer-15s" type="button" class="vf-cam-chip" aria-pressed="false">15s</button>
         </div>
+      </div>
 
-        <button id="camera-start-btn" data-testid="camera-start-btn" type="button" class="vf-btn vf-btn--primary vf-btn--sm">
-          Start 5s Timer
+      <div class="vf-cam-shutter-row">
+        <button id="camera-start-btn" data-testid="camera-start-btn" type="button" class="vf-cam-shutter-btn">
+          ● Start 5s → Record 5s
         </button>
       </div>
     </div>
@@ -906,6 +913,6 @@
   <!-- Toast Notification Region -->
   <div id="toast-region" class="vf-toast-region" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/app.js?v=21"></script>
+  <script type="module" src="./js/app.js?v=22"></script>
 </body>
 </html>

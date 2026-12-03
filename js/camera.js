@@ -1,18 +1,19 @@
 /**
- * VeloFit v4.1 — Self-Timer Camera Modal Controller
+ * VeloFit v4.2 — Full-Screen Self-Timer Camera Studio Controller
  *
- * Features:
- * - Smart Primary 1x Main Lens auto-selection via enumerateDevices() + deviceId
- *   (avoids Android Chrome accidentally opening the 0.5x ultra-wide / macro sensor)
- * - Manual physical Lens Switcher (Lens 1/N) + remembered per-side lens preference
- * - Live hardware Zoom slider & 1x reset when supported by active camera track
- * - Exact aspect-matched video frame box (zero cropping, zero stretched overlays)
+ * Reworked from scratch:
+ * - Full-screen zero-crop viewfinder (100dvw x 100dvh, object-fit: contain)
+ * - Uncropped native 4:3 full-sensor request (falls back cleanly when sensor prefers 16:9)
+ * - Smart primary 1x Main Lens auto-selection + direct 1-tap physical Lens Pills
+ * - Live hardware Zoom slider & 1x reset when exposed by active camera track
+ * - ResizeObserver exact painted-video overlay alignment (works across portrait/landscape rotations)
+ * - Hardware-synced requestVideoFrameCallback 15 fps recorder (true performance.now() timestamps,
+ *   zero setInterval drift, zero GC canvas churn, live red recording progress bar)
  * - Gimbal-lock-free gravity horizon leveler (devicemotion, Android & iOS safe)
- * - Dedicated Side-View & Rear-View alignment guides
- * - 5s / 10s / 15s self-timer with Web Audio beeps + 10 fps direct canvas capture
+ * - 1-tap "Phone Cam" button to launch the device's native camera recorder directly
  */
 
-const LENS_PREF_KEY = 'velofit_cam_lens_v1';
+const LENS_PREF_KEY = 'velofit_cam_lens_v2';
 
 function loadSavedLensPrefs() {
   try {
@@ -32,7 +33,7 @@ function saveLensPref(facing, deviceId) {
 }
 
 /**
- * Score a camera device label to identify the true primary 1x main lens
+ * Score a camera device label to prefer the true primary 1x main lens
  * over auxiliary 0.5x ultra-wide, macro, telephoto, or depth sensors.
  */
 export function scoreCameraLabel(label, wantFacing = 'environment') {
@@ -40,7 +41,6 @@ export function scoreCameraLabel(label, wantFacing = 'environment') {
   const l = raw.toLowerCase();
   let score = 0;
 
-  // Android Camera2 HAL spec: camera2 0 is primary rear 1x; camera2 1 is primary front
   const cam2Match = l.match(/\bcamera2?\s+(\d+)\b/);
   if (cam2Match) {
     const idx = Number(cam2Match[1]);
@@ -49,12 +49,10 @@ export function scoreCameraLabel(label, wantFacing = 'environment') {
     else score -= idx * 8;
   }
 
-  // Strongly penalize ultra-wide (0.5x), macro, depth, IR, and telephoto sensors
   if (/ultra|0[.,]5|fisheye|macro|depth|tof|mono|infrared|\bir\b/.test(l)) score -= 320;
   if (/tele|periscope|zoom/.test(l)) score -= 180;
   if (/dual|triple|quad|logical|multi/.test(l)) score -= 60;
 
-  // Reward explicit primary/main labels (e.g. iOS "Back Camera")
   if (/^back camera$/i.test(raw) || /^front camera$/i.test(raw)) score += 160;
   if (/\bmain\b|\bprimary\b|\bstandard\b|\b1x\b/.test(l)) score += 120;
   if (/\bwide\b/.test(l) && !/ultra/.test(l)) score += 40;
@@ -81,13 +79,17 @@ function deviceMatchesFacing(dev, wantFacing) {
   return /\bfront\b|\buser\b|selfie|facetime/.test(l);
 }
 
-function shortLensLabel(dev, index, total) {
+function formatLensPillName(dev, index) {
   const l = String(dev?.label || '').toLowerCase();
-  if (/ultra|0[.,]5/.test(l)) return `Ultra-Wide (${index + 1}/${total})`;
-  if (/tele|periscope/.test(l)) return `Tele (${index + 1}/${total})`;
-  if (/macro/.test(l)) return `Macro (${index + 1}/${total})`;
-  if (index === 0) return total > 1 ? `Main 1× (1/${total})` : '1× Main';
-  return `Lens ${index + 1}/${total}`;
+  if (/ultra|0[.,]5/.test(l)) return '0.5× Ultra';
+  if (/tele|periscope/.test(l)) return 'Tele';
+  if (/macro/.test(l)) return 'Macro';
+  const cam2 = l.match(/\bcamera2?\s+(\d+)\b/);
+  if (cam2) {
+    const id = Number(cam2[1]);
+    return id === 0 ? 'Cam 0 (1×)' : `Cam ${id}`;
+  }
+  return index === 0 ? 'Main 1×' : `Lens ${index + 1}`;
 }
 
 export function createCameraController(elements, callbacks = {}) {
@@ -112,8 +114,11 @@ export function createCameraController(elements, callbacks = {}) {
   let countdownId = null;
   let audioCtx = null;
   let mode = 'photo'; // 'photo' | 'video' | 'rear'
-  let mediaRecorder = null;
-  let recordStopTimeout = null;
+
+  // Hardware-synced recording state
+  let isRecording = false;
+  let recCancelFn = null;
+  let recFinishFn = null;
 
   let facingDevices = [];
   let activeDeviceIndex = 0;
@@ -121,6 +126,7 @@ export function createCameraController(elements, callbacks = {}) {
   let activeZoomCaps = null;
   let smoothedTilt = null;
   let streamGen = 0;
+  let resizeObserver = null;
 
   function playBeep(freq = 880, durationMs = 110) {
     if (!beepsEnabled) return;
@@ -162,26 +168,40 @@ export function createCameraController(elements, callbacks = {}) {
   }
 
   function getStartButtonLabel() {
-    if (mode === 'video') return `Start ${timerSec}s → Record 6s`;
-    if (mode === 'rear') return `Start ${timerSec}s → Record 5s`;
-    return `Start ${timerSec}s Timer`;
+    if (mode === 'video') return `● Start ${timerSec}s → Record 5s`;
+    if (mode === 'rear') return `● Start ${timerSec}s → Record 5s`;
+    return `● Start ${timerSec}s Photo Timer`;
   }
 
-  function cancelCountdown() {
+  function setRecBarProgress(ratio) {
+    const bar = getEl('camera-rec-bar');
+    const fill = getEl('camera-rec-fill');
+    if (!bar || !fill) return;
+    if (ratio === null) {
+      bar.classList.add('vf-hidden');
+      fill.style.width = '0%';
+      return;
+    }
+    bar.classList.remove('vf-hidden');
+    fill.style.width = `${Math.max(0, Math.min(100, ratio * 100)).toFixed(1)}%`;
+  }
+
+  function cancelCountdown({ keepFinishing = false } = {}) {
     if (countdownId !== null) {
       clearInterval(countdownId);
       countdownId = null;
     }
-    if (recordStopTimeout !== null) {
-      clearTimeout(recordStopTimeout);
-      recordStopTimeout = null;
+    if (isRecording && !keepFinishing) {
+      isRecording = false;
+      if (recCancelFn) {
+        try {
+          recCancelFn();
+        } catch (_) {}
+      }
+      recCancelFn = null;
+      recFinishFn = null;
     }
-    if (mediaRecorder && mediaRecorder.state === 'recording') {
-      try {
-        mediaRecorder.stop();
-      } catch (_) {}
-    }
-    mediaRecorder = null;
+    setRecBarProgress(null);
     if (countdownEl) {
       countdownEl.classList.add('vf-hidden');
       countdownEl.textContent = '';
@@ -189,6 +209,7 @@ export function createCameraController(elements, callbacks = {}) {
     if (startBtn) {
       startBtn.textContent = getStartButtonLabel();
       startBtn.dataset.counting = 'false';
+      startBtn.dataset.recording = 'false';
     }
   }
 
@@ -218,67 +239,95 @@ export function createCameraController(elements, callbacks = {}) {
       hintEl.textContent = 'Center seatpost on green line · Pedal smoothly for 5s';
     } else if (mode === 'video') {
       hintEl.textContent = isPortraitFeed
-        ? 'Tip: Rotate phone sideways (landscape) · Align wheels on dashed line'
-        : 'Align wheels on dashed line · Pedal smoothly for 6s after beep';
+        ? 'Rotate phone sideways (landscape) for wider view · Align wheels on dashed line'
+        : 'Align wheels on dashed line · Pedal smoothly for 5s after beep';
     } else {
       hintEl.textContent = isPortraitFeed
-        ? 'Tip: Rotate phone sideways (landscape) · Crank at 6 o’clock (BDC)'
+        ? 'Rotate phone sideways (landscape) · Camera-side crank at 6 o’clock (BDC)'
         : "Align wheels on dashed line · Camera-side crank at 6 o'clock (BDC)";
     }
   }
 
   /**
-   * Size #camera-frame to the exact intrinsic aspect ratio of the live video stream
-   * so the video, horizon line, and wheel/plumb guides align 1:1 with zero stretch or crop.
+   * Compute the exact painted video rectangle inside the full-screen `object-fit: contain`
+   * viewport and pin #camera-frame directly over those exact pixels (zero offset, zero crop).
    */
-  function syncFrameBox() {
+  function syncOverlayRect() {
     const stageEl = getEl('camera-stage');
     const frameEl = getEl('camera-frame');
     if (!stageEl || !frameEl || !video) return;
+
+    const stageW = stageEl.clientWidth;
+    const stageH = stageEl.clientHeight;
     const vw = video.videoWidth;
     const vh = video.videoHeight;
-    if (!vw || !vh) return;
+    if (!stageW || !stageH || !vw || !vh) return;
 
-    const stageW = stageEl.clientWidth || 320;
-    const isLandscapeViewport = window.innerWidth > window.innerHeight;
-    const maxH = Math.max(180, Math.round(window.innerHeight * (isLandscapeViewport ? 0.52 : 0.56)));
-    const aspect = vw / vh;
+    const videoAspect = vw / vh;
+    const stageAspect = stageW / stageH;
 
-    let fitW = stageW;
-    let fitH = fitW / aspect;
-    if (fitH > maxH) {
-      fitH = maxH;
-      fitW = fitH * aspect;
+    let paintW, paintH, left, top;
+    if (videoAspect > stageAspect) {
+      paintW = stageW;
+      paintH = stageW / videoAspect;
+      left = 0;
+      top = (stageH - paintH) / 2;
+    } else {
+      paintH = stageH;
+      paintW = stageH * videoAspect;
+      left = (stageW - paintW) / 2;
+      top = 0;
     }
-    frameEl.style.width = `${Math.round(fitW)}px`;
-    frameEl.style.height = `${Math.round(fitH)}px`;
+
+    frameEl.style.left = `${Math.round(left)}px`;
+    frameEl.style.top = `${Math.round(top)}px`;
+    frameEl.style.width = `${Math.round(paintW)}px`;
+    frameEl.style.height = `${Math.round(paintH)}px`;
+
     updateOverlayHint();
     updateLensUi();
   }
 
+  function renderLensPills() {
+    const strip = getEl('camera-lens-strip');
+    const pillsEl = getEl('camera-lens-pills');
+    if (!strip || !pillsEl) return;
+
+    if (facingDevices.length <= 1) {
+      strip.classList.add('vf-hidden');
+      pillsEl.innerHTML = '';
+      return;
+    }
+
+    strip.classList.remove('vf-hidden');
+    pillsEl.innerHTML = '';
+    facingDevices.forEach((dev, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `vf-cam-chip${idx === activeDeviceIndex ? ' active' : ''}`;
+      btn.setAttribute('aria-pressed', idx === activeDeviceIndex ? 'true' : 'false');
+      btn.textContent = formatLensPillName(dev, idx);
+      btn.addEventListener('click', () => {
+        if (idx === activeDeviceIndex) return;
+        cancelCountdown();
+        saveLensPref(facingMode, dev.deviceId);
+        startStream(dev.deviceId);
+      });
+      pillsEl.appendChild(btn);
+    });
+  }
+
   function updateLensUi() {
-    const lensBtn = getEl('camera-lens-btn');
+    renderLensPills();
     const lensBadge = getEl('camera-lens-badge');
-    const total = facingDevices.length;
+    if (!lensBadge) return;
     const curDev = facingDevices[activeDeviceIndex] || null;
-
-    if (lensBtn) {
-      if (total > 1) {
-        lensBtn.classList.remove('vf-hidden');
-        lensBtn.textContent = `Lens ${activeDeviceIndex + 1}/${total} ↻`;
-      } else {
-        lensBtn.classList.add('vf-hidden');
-      }
-    }
-
-    if (lensBadge) {
-      const track = stream?.getVideoTracks?.()[0];
-      const settings = track?.getSettings?.() || {};
-      const zoomStr = typeof settings.zoom === 'number' ? ` · ${settings.zoom.toFixed(1)}×` : '';
-      const resStr = video?.videoWidth && video?.videoHeight ? ` · ${video.videoWidth}×${video.videoHeight}` : '';
-      const name = curDev ? shortLensLabel(curDev, activeDeviceIndex, total) : '1× Main';
-      lensBadge.textContent = `${name}${zoomStr || resStr}`;
-    }
+    const track = stream?.getVideoTracks?.()[0];
+    const settings = track?.getSettings?.() || {};
+    const name = curDev ? formatLensPillName(curDev, activeDeviceIndex) : '1× Main';
+    const zoomTxt = typeof settings.zoom === 'number' ? ` · ${settings.zoom.toFixed(1)}×` : '';
+    const resTxt = video?.videoWidth && video?.videoHeight ? ` · ${video.videoWidth}×${video.videoHeight}` : '';
+    lensBadge.textContent = `${name}${zoomTxt}${resTxt}`;
   }
 
   function setupZoomControls(track) {
@@ -303,10 +352,10 @@ export function createCameraController(elements, callbacks = {}) {
         const stepZ = caps.zoom.step || 0.1;
         let curZ = typeof settings.zoom === 'number' ? settings.zoom : minZ;
 
-        // If logical multi-camera opened below 1.0x (0.5x ultra-wide), bump immediately to 1.0x
+        // If a logical multi-camera opened below 1.0x (0.5x ultra-wide), bump immediately to 1.0x
         if (minZ < 1 && caps.zoom.max >= 1 && curZ < 0.99) {
           curZ = 1;
-          track.applyConstraints({ advanced: [{ zoom: 1 }] }).catch(() => {});
+          track.applyConstraints({ advanced: [{ zoom: 1 }] }).then(() => updateLensUi()).catch(() => {});
         }
 
         zoomRange.min = String(minZ);
@@ -340,30 +389,27 @@ export function createCameraController(elements, callbacks = {}) {
   }
 
   async function openRawStream(targetDeviceId = null) {
-    // Do NOT force swapped portrait width/height (720x1280) — let the sensor deliver its
-    // native uncropped aspect ratio and orientation without triggering auxiliary sensor fallback.
-    const videoConstraints = targetDeviceId
-      ? {
-          deviceId: { exact: targetDeviceId },
-          width: { ideal: 1280 }
-        }
-      : {
-          facingMode: { ideal: facingMode },
-          width: { ideal: 1280 }
-        };
+    // Request uncropped native 4:3 full-sensor FOV (avoids 16:9 EIS digital zoom crop on phones)
+    const base = targetDeviceId
+      ? { deviceId: { exact: targetDeviceId } }
+      : { facingMode: { ideal: facingMode } };
 
-    try {
-      return await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
-    } catch (err) {
-      if (targetDeviceId) {
-        // Saved deviceId may have been invalidated — fall back cleanly to facingMode
-        return navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 } },
-          audio: false
-        });
+    const attempts = [
+      { ...base, aspectRatio: { ideal: 4 / 3 }, width: { ideal: 1280 }, height: { ideal: 960 }, frameRate: { ideal: 30 } },
+      { ...base, width: { ideal: 1280 } },
+      targetDeviceId ? { facingMode: { ideal: facingMode }, width: { ideal: 1280 } } : { facingMode: { ideal: facingMode } }
+    ];
+
+    let lastErr = null;
+    for (const videoConstraints of attempts) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+      } catch (err) {
+        lastErr = err;
+        if (err?.name === 'NotAllowedError' || err?.name === 'NotFoundError') throw err;
       }
-      throw err;
     }
+    throw lastErr || new Error('Unable to open camera.');
   }
 
   async function enumerateFacingLenses() {
@@ -396,7 +442,7 @@ export function createCameraController(elements, callbacks = {}) {
     try {
       if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
         throw new Error(
-          'Live camera is not available in this browser context. Use "Upload / Record" instead.'
+          'Live camera is not available in this browser context. Tap "Phone Cam" or upload a clip instead.'
         );
       }
 
@@ -409,7 +455,6 @@ export function createCameraController(elements, callbacks = {}) {
         return;
       }
 
-      // Now that camera permission is granted, enumerate all physical lenses on this facing side
       facingDevices = await enumerateFacingLenses();
       if (myGen !== streamGen) {
         candidateStream.getTracks().forEach((t) => t.stop());
@@ -419,8 +464,7 @@ export function createCameraController(elements, callbacks = {}) {
       let activeTrack = candidateStream.getVideoTracks()[0];
       let currentId = activeTrack?.getSettings?.()?.deviceId || null;
 
-      // If no user-saved lens was requested and Chrome picked an auxiliary/ultra-wide camera
-      // instead of our top-ranked Main 1x lens (e.g. camera2 0), automatically switch to Main 1x!
+      // Auto-switch from auxiliary/ultra-wide camera to top-ranked Main 1x lens (e.g. camera2 0)
       if (!requestedId && facingDevices.length > 1) {
         const best = facingDevices[0];
         if (best && best.deviceId && best.deviceId !== currentId) {
@@ -435,7 +479,6 @@ export function createCameraController(elements, callbacks = {}) {
             activeTrack = candidateStream.getVideoTracks()[0];
             currentId = activeTrack?.getSettings?.()?.deviceId || best.deviceId;
           } catch (_) {
-            // If switching to best failed, re-open default stream
             candidateStream = await openRawStream(null);
             activeTrack = candidateStream.getVideoTracks()[0];
             currentId = activeTrack?.getSettings?.()?.deviceId || null;
@@ -457,20 +500,19 @@ export function createCameraController(elements, callbacks = {}) {
         await video.play();
       } catch (_) {}
 
-      syncFrameBox();
-      updateLensUi();
+      requestAnimationFrame(() => syncOverlayRect());
 
       if (startBtn) startBtn.disabled = false;
       if (flipBtn) {
-        flipBtn.textContent = facingMode === 'environment' ? 'Rear Cam ↻' : 'Front Cam ↻';
+        flipBtn.textContent = facingMode === 'environment' ? 'Rear ↻' : 'Front ↻';
       }
     } catch (err) {
       if (myGen !== streamGen) return;
       if (errorEl) {
         errorEl.textContent =
           err && err.message
-            ? `${err.message} You can still use "Upload / Record" from your phone camera.`
-            : 'Camera access was denied. Use "Upload / Record" instead.';
+            ? `${err.message} You can tap "Phone Cam" above to record with your built-in camera app.`
+            : 'Camera access was denied. Tap "Phone Cam" or upload a video from your gallery.';
         errorEl.classList.remove('vf-hidden');
       }
       if (startBtn) startBtn.disabled = true;
@@ -495,8 +537,7 @@ export function createCameraController(elements, callbacks = {}) {
     const snap = document.createElement('canvas');
     snap.width = w;
     snap.height = h;
-    const g = snap.getContext('2d');
-    g.drawImage(video, 0, 0, w, h);
+    snap.getContext('2d').drawImage(video, 0, 0, w, h);
     playBeep(1320, 180);
     close();
     if (callbacks.onCapture) {
@@ -504,7 +545,12 @@ export function createCameraController(elements, callbacks = {}) {
     }
   }
 
-  function startVideoRecording(recordSec = 6) {
+  /**
+   * Hardware-synced 15 fps video frame recorder using requestVideoFrameCallback
+   * (with requestAnimationFrame fallback) and true performance.now() timestamps.
+   * Eliminates setInterval drift, duplicate frames, and heavy GPU buffer churn.
+   */
+  function startVideoRecording(recordSec = 5) {
     if (!stream || !video) {
       if (errorEl) {
         errorEl.textContent = 'Camera stream is not ready. Try closing and reopening the camera.';
@@ -513,88 +559,135 @@ export function createCameraController(elements, callbacks = {}) {
       return;
     }
 
-    const fps = 12;
-    const totalTarget = recordSec * fps;
+    const targetFps = 15;
+    const minFrameGapMs = 1000 / targetFps;
+    const maxFrames = Math.round(recordSec * targetFps) + 2;
     const capturedFrames = [];
     let finalW = 0;
     let finalH = 0;
+    const startPerfMs = performance.now();
+    let lastGrabPerfMs = -Infinity;
+    let handleId = null;
+    const useRVFC = typeof video.requestVideoFrameCallback === 'function';
 
+    isRecording = true;
     playBeep(1040, 140);
-    let elapsedMs = 0;
-    const stepMs = Math.round(1000 / fps);
+    setRecBarProgress(0);
 
     if (countdownEl) {
       countdownEl.textContent = `REC ${recordSec}s`;
       countdownEl.classList.remove('vf-hidden');
     }
     if (startBtn) {
-      startBtn.textContent = 'Stop Recording';
+      startBtn.textContent = '■ Stop & Analyze';
       startBtn.dataset.counting = 'true';
+      startBtn.dataset.recording = 'true';
     }
 
-    const finishRecording = () => {
-      if (!mediaRecorder) return;
-      mediaRecorder = null;
-      if (countdownId !== null) {
-        clearInterval(countdownId);
-        countdownId = null;
+    const stopLoop = () => {
+      if (handleId !== null) {
+        if (useRVFC && typeof video.cancelVideoFrameCallback === 'function') {
+          try {
+            video.cancelVideoFrameCallback(handleId);
+          } catch (_) {}
+        } else {
+          cancelAnimationFrame(handleId);
+        }
+        handleId = null;
       }
+    };
+
+    const finishRecording = () => {
+      if (!isRecording) return;
+      isRecording = false;
+      stopLoop();
+      recCancelFn = null;
+      recFinishFn = null;
+      setRecBarProgress(null);
+
+      const actualDurSec = Math.max(0.2, (performance.now() - startPerfMs) / 1000);
+      const effectiveFps = Math.max(5, Math.min(30, Math.round(capturedFrames.length / actualDurSec)));
       playBeep(1320, 200);
       close();
+
       if (mode === 'rear' && callbacks.onRearFramesCapture && capturedFrames.length >= 3) {
         callbacks.onRearFramesCapture({
           frames: capturedFrames,
           width: finalW || 640,
           height: finalH || 480,
-          fps
+          fps: effectiveFps
         });
       } else if (callbacks.onVideoFramesCapture && capturedFrames.length >= 3) {
         callbacks.onVideoFramesCapture({
           frames: capturedFrames,
           width: finalW || 640,
           height: finalH || 480,
-          fps
+          fps: effectiveFps
         });
       }
     };
 
-    mediaRecorder = { state: 'recording', stop: finishRecording };
+    recCancelFn = stopLoop;
+    recFinishFn = finishRecording;
 
-    countdownId = setInterval(() => {
-      if (!stream || !video) {
+    const scheduleNext = () => {
+      if (!isRecording) return;
+      if (useRVFC) {
+        handleId = video.requestVideoFrameCallback(onFrame);
+      } else {
+        handleId = requestAnimationFrame(onFrame);
+      }
+    };
+
+    const onFrame = () => {
+      handleId = null;
+      if (!isRecording || !stream || !video) {
         finishRecording();
         return;
       }
-      const vw = video.videoWidth;
-      const vh = video.videoHeight;
-      if (vw > 0 && vh > 0) {
-        const scale = Math.min(1, 720 / Math.max(vw, vh));
-        const cw = Math.max(2, Math.round(vw * scale));
-        const ch = Math.max(2, Math.round(vh * scale));
-        finalW = cw;
-        finalH = ch;
-        const c = document.createElement('canvas');
-        c.width = cw;
-        c.height = ch;
-        c.getContext('2d').drawImage(video, 0, 0, vw, vh, 0, 0, cw, ch);
-        capturedFrames.push({ timeSec: elapsedMs / 1000, image: c });
-      }
 
-      elapsedMs += stepMs;
+      const now = performance.now();
+      const elapsedMs = now - startPerfMs;
+      setRecBarProgress(elapsedMs / (recordSec * 1000));
+
       const secsLeft = Math.max(0, Math.ceil((recordSec * 1000 - elapsedMs) / 1000));
       if (countdownEl) {
         countdownEl.textContent = `REC ${secsLeft}s`;
       }
-      if (capturedFrames.length >= totalTarget || elapsedMs >= recordSec * 1000) {
-        finishRecording();
+
+      // Grab hardware-synced frame strictly at target 15 fps spacing with real timestamp
+      if (now - lastGrabPerfMs >= minFrameGapMs * 0.88) {
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        if (vw > 0 && vh > 0) {
+          const scale = Math.min(1, 640 / Math.max(vw, vh));
+          const cw = Math.max(2, Math.round(vw * scale));
+          const ch = Math.max(2, Math.round(vh * scale));
+          finalW = cw;
+          finalH = ch;
+          const c = document.createElement('canvas');
+          c.width = cw;
+          c.height = ch;
+          c.getContext('2d').drawImage(video, 0, 0, vw, vh, 0, 0, cw, ch);
+          capturedFrames.push({ timeSec: Math.round(elapsedMs) / 1000, image: c });
+          lastGrabPerfMs = now;
+        }
       }
-    }, stepMs);
+
+      if (elapsedMs >= recordSec * 1000 || capturedFrames.length >= maxFrames) {
+        finishRecording();
+        return;
+      }
+      scheduleNext();
+    };
+
+    scheduleNext();
   }
 
   function startOrCancelCountdown() {
     if (!stream) return;
-    if (mediaRecorder && mediaRecorder.state === 'recording') {
-      mediaRecorder.stop();
+    if (isRecording && recFinishFn) {
+      recFinishFn();
       return;
     }
     if (countdownId !== null) {
@@ -617,9 +710,7 @@ export function createCameraController(elements, callbacks = {}) {
       if (remaining <= 0) {
         clearInterval(countdownId);
         countdownId = null;
-        if (mode === 'video') {
-          startVideoRecording(6);
-        } else if (mode === 'rear') {
+        if (mode === 'video' || mode === 'rear') {
           startVideoRecording(5);
         } else {
           cancelCountdown();
@@ -654,7 +745,6 @@ export function createCameraController(elements, callbacks = {}) {
       sy = -g.y;
     }
 
-    // Ignore when phone is lying flat horizontally (gravity is almost entirely along Z)
     if (Math.hypot(sx, sy) < 2.5) return;
 
     const sign = sy < 0 ? -1 : 1;
@@ -673,12 +763,13 @@ export function createCameraController(elements, callbacks = {}) {
     if (badge) {
       const deg = Math.round(smoothedTilt);
       badge.textContent = isLevel ? `LEVEL ${deg}°` : `TILT ${deg > 0 ? '+' : ''}${deg}°`;
-      badge.classList.toggle('vf-camera-pill--warn', !isLevel);
+      badge.classList.toggle('vf-cam-pill--warn', !isLevel);
     }
   }
 
   function handleResize() {
-    syncFrameBox();
+    syncOverlayRect();
+    setTimeout(syncOverlayRect, 160);
   }
 
   function open(initialTimerSec, openMode = 'photo') {
@@ -692,10 +783,10 @@ export function createCameraController(elements, callbacks = {}) {
     if (titleEl) {
       titleEl.textContent =
         mode === 'rear'
-          ? '5s Rear-View Check (Pelvis & Knee Tracking)'
+          ? '5s Rear-View'
           : mode === 'video'
-            ? 'Self-Timer Video Recorder (6s Clip)'
-            : 'Self-Timer Side-Profile Camera';
+            ? 'Solo Video (5s)'
+            : 'Self-Timer Photo';
     }
 
     const guideSide = getEl('camera-guide-side');
@@ -711,7 +802,7 @@ export function createCameraController(elements, callbacks = {}) {
     const levelBadge = getEl('camera-level-badge');
     if (levelBadge) {
       levelBadge.textContent = 'HOLD LEVEL';
-      levelBadge.classList.remove('vf-camera-pill--warn');
+      levelBadge.classList.remove('vf-cam-pill--warn');
     }
 
     updateOverlayHint();
@@ -720,6 +811,13 @@ export function createCameraController(elements, callbacks = {}) {
     updateBeepButton();
     modal.classList.remove('vf-hidden');
     modal.setAttribute('aria-hidden', 'false');
+
+    const stageEl = getEl('camera-stage');
+    if (stageEl && typeof ResizeObserver === 'function') {
+      if (resizeObserver) resizeObserver.disconnect();
+      resizeObserver = new ResizeObserver(() => syncOverlayRect());
+      resizeObserver.observe(stageEl);
+    }
 
     try {
       window.addEventListener('devicemotion', handleMotion);
@@ -732,6 +830,12 @@ export function createCameraController(elements, callbacks = {}) {
 
   function close() {
     streamGen++;
+    if (resizeObserver) {
+      try {
+        resizeObserver.disconnect();
+      } catch (_) {}
+      resizeObserver = null;
+    }
     try {
       window.removeEventListener('devicemotion', handleMotion);
       window.removeEventListener('resize', handleResize);
@@ -743,14 +847,12 @@ export function createCameraController(elements, callbacks = {}) {
     modal.setAttribute('aria-hidden', 'true');
   }
 
-  // Keep frame box locked to exact video dimensions whenever metadata or orientation changes
   if (video) {
-    video.addEventListener('loadedmetadata', syncFrameBox);
-    video.addEventListener('playing', syncFrameBox);
-    video.addEventListener('resize', syncFrameBox);
+    video.addEventListener('loadedmetadata', syncOverlayRect);
+    video.addEventListener('playing', syncOverlayRect);
+    video.addEventListener('resize', syncOverlayRect);
   }
 
-  // Bind controls
   if (flipBtn) {
     flipBtn.addEventListener('click', () => {
       cancelCountdown();
@@ -759,16 +861,13 @@ export function createCameraController(elements, callbacks = {}) {
     });
   }
 
-  const lensBtn = getEl('camera-lens-btn');
-  if (lensBtn) {
-    lensBtn.addEventListener('click', () => {
-      if (facingDevices.length < 2) return;
-      cancelCountdown();
-      const nextIdx = (activeDeviceIndex + 1) % facingDevices.length;
-      const nextDev = facingDevices[nextIdx];
-      if (nextDev && nextDev.deviceId) {
-        saveLensPref(facingMode, nextDev.deviceId);
-        startStream(nextDev.deviceId);
+  const nativeBtn = getEl('camera-native-btn');
+  if (nativeBtn) {
+    nativeBtn.addEventListener('click', () => {
+      const targetMode = mode;
+      close();
+      if (callbacks.onRequestNativeCamera) {
+        callbacks.onRequestNativeCamera(targetMode);
       }
     });
   }

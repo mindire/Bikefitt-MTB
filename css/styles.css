@@ -503,29 +503,47 @@ body {
   background: var(--color-surface); border: 1px solid var(--color-border);
   border-radius: 18px; padding: 1.1rem; box-shadow: 0 24px 48px rgba(0, 0, 0, 0.35);
 }
-.vf-camera-modal {
-  max-width: 560px;
+/* === Full-Screen Self-Timer Camera Studio === */
+.vf-cam-fullscreen {
+  position: fixed; inset: 0; z-index: 9999;
+  width: 100dvw; height: 100dvh; background: #000000; color: #ffffff;
+  display: flex; flex-direction: column; overflow: hidden;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
-@media (orientation: landscape) and (max-height: 520px) {
-  .vf-camera-modal {
-    max-width: 680px;
-    max-height: 94dvh;
-    padding: 0.75rem 0.9rem;
-  }
+.vf-cam-topbar {
+  flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+  gap: 0.5rem; padding: 0.55rem 0.75rem;
+  background: rgba(8, 12, 10, 0.86); border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  z-index: 5;
 }
-.vf-camera-stage {
-  position: relative; border-radius: 12px; overflow: hidden;
-  background: #080b09; width: 100%; min-height: 220px;
+.vf-cam-title-group {
+  display: flex; align-items: center; gap: 0.45rem; min-width: 0;
+}
+.vf-cam-title {
+  font-size: 0.84rem; font-weight: 800; color: #ffffff;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.vf-cam-pill {
+  padding: 3px 8px; border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12); color: #4ade80;
+  font-size: 0.68rem; font-weight: 700; font-family: var(--font-mono);
+  white-space: nowrap;
+}
+.vf-cam-pill--warn { color: #fbbf24; }
+.vf-cam-viewport {
+  position: relative; flex: 1 1 auto; min-height: 0; width: 100%;
+  background: #000000; overflow: hidden;
   display: flex; align-items: center; justify-content: center;
 }
-.vf-camera-frame {
-  position: relative; width: 100%; height: 260px; max-width: 100%;
-  display: flex; align-items: center; justify-content: center;
-  overflow: hidden; background: #000;
-}
-.vf-camera-video {
+.vf-cam-video {
   width: 100%; height: 100%;
   object-fit: contain; display: block;
+}
+.vf-cam-overlay-box {
+  position: absolute; pointer-events: none;
+  left: 0; top: 0; width: 100%; height: 100%;
+  overflow: hidden;
 }
 .vf-camera-overlay {
   position: absolute; inset: 0; width: 100%; height: 100%;
@@ -541,41 +559,82 @@ body {
 }
 .vf-camera-level-line {
   width: 72%; height: 2px; border-radius: 999px;
-  background: #2fb373; box-shadow: 0 0 6px rgba(0, 0, 0, 0.7);
+  background: #2fb373; box-shadow: 0 0 6px rgba(0, 0, 0, 0.8);
   transition: transform 0.08s linear, background-color 0.15s ease;
 }
-.vf-camera-hud-top {
-  position: absolute; top: 8px; left: 8px; right: 8px;
-  display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  pointer-events: none; z-index: 3;
-}
-.vf-camera-pill {
-  padding: 3px 8px; border-radius: 999px;
-  background: rgba(10, 14, 12, 0.72); color: #4ade80;
+.vf-cam-info-badge {
+  position: absolute; top: 10px; right: 10px; z-index: 3; pointer-events: none;
+  padding: 3px 9px; border-radius: 999px;
+  background: rgba(8, 12, 10, 0.72); color: rgba(255, 255, 255, 0.9);
   font-size: 0.7rem; font-weight: 700; font-family: var(--font-mono);
-  letter-spacing: 0.02em; backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
 }
-.vf-camera-pill--warn { color: #fbbf24; }
-.vf-camera-pill--muted { color: rgba(255, 255, 255, 0.88); }
-.vf-camera-hint {
-  position: absolute; bottom: 8px; left: 8px; right: 8px;
+.vf-cam-hint {
+  position: absolute; bottom: 12px; left: 10px; right: 10px;
   text-align: center; pointer-events: none; z-index: 3;
-  padding: 4px 10px; border-radius: 8px;
-  background: rgba(10, 14, 12, 0.68); color: rgba(255, 255, 255, 0.92);
-  font-size: 0.72rem; font-weight: 600; line-height: 1.3;
+  padding: 5px 10px; border-radius: 8px;
+  background: rgba(8, 12, 10, 0.72); color: rgba(255, 255, 255, 0.92);
+  font-size: 0.74rem; font-weight: 600; line-height: 1.3;
+}
+.vf-cam-rec-bar {
+  position: absolute; top: 0; left: 0; right: 0; height: 4px; z-index: 5;
+  background: rgba(255, 255, 255, 0.2);
+}
+.vf-cam-rec-fill {
+  height: 100%; width: 0%; background: #ef4444; transition: width 0.08s linear;
 }
 .vf-camera-countdown {
   position: absolute; inset: 0; display: grid; place-items: center; z-index: 4;
-  background: rgba(0, 0, 0, 0.38); color: #ffffff; font-size: 3.6rem; font-weight: 800; font-family: var(--font-mono);
+  background: rgba(0, 0, 0, 0.35); color: #ffffff; font-size: 4rem; font-weight: 800; font-family: var(--font-mono);
 }
-.vf-camera-zoom-row {
-  display: flex; align-items: center; gap: 0.5rem;
-  padding: 0.35rem 0.6rem; border-radius: 10px;
-  background: var(--color-surface-subtle); border: 1px solid var(--color-border);
+.vf-cam-deck {
+  flex-shrink: 0; display: flex; flex-direction: column; gap: 0.5rem;
+  padding: 0.65rem 0.8rem 0.75rem;
+  background: rgba(8, 12, 10, 0.92); border-top: 1px solid rgba(255, 255, 255, 0.12);
+  z-index: 5;
 }
-.vf-camera-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.55rem; }
-.vf-timer-pills { display: inline-flex; gap: 4px; }
-.vf-timer-pills .vf-btn.active { background: var(--color-accent); color: var(--color-accent-fg); border-color: var(--color-accent); }
+.vf-cam-lens-strip {
+  display: flex; align-items: center; justify-content: center;
+}
+.vf-cam-lens-pills {
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 0.35rem;
+}
+.vf-cam-zoom-row {
+  display: flex; align-items: center; gap: 0.55rem;
+  max-width: 420px; width: 100%; margin: 0 auto;
+}
+.vf-cam-aux-row {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 0.45rem; max-width: 520px; width: 100%; margin: 0 auto;
+}
+.vf-cam-btn-group, .vf-timer-pills { display: inline-flex; gap: 5px; }
+.vf-cam-chip {
+  min-height: 34px; padding: 0.3rem 0.68rem; border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22); background: rgba(255, 255, 255, 0.1);
+  color: #ffffff; font-size: 0.76rem; font-weight: 700; cursor: pointer;
+  white-space: nowrap;
+}
+.vf-cam-chip.active {
+  background: var(--color-accent); border-color: var(--color-accent); color: #ffffff;
+}
+.vf-cam-shutter-row {
+  display: flex; justify-content: center;
+}
+.vf-cam-shutter-btn {
+  width: 100%; max-width: 340px; min-height: 46px; padding: 0.6rem 1.1rem;
+  border-radius: 999px; border: 2px solid rgba(255, 255, 255, 0.25);
+  background: #1b5e3c; color: #ffffff; font-size: 0.9rem; font-weight: 800;
+  cursor: pointer; letter-spacing: 0.01em;
+}
+.vf-cam-shutter-btn[data-recording="true"] {
+  background: #dc2626; border-color: rgba(255, 255, 255, 0.55);
+}
+.vf-cam-shutter-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+@media (orientation: landscape) and (max-height: 500px) {
+  .vf-cam-topbar { padding: 0.3rem 0.65rem; }
+  .vf-cam-deck { padding: 0.4rem 0.7rem; gap: 0.35rem; }
+  .vf-cam-shutter-btn { min-height: 38px; padding: 0.4rem 0.9rem; font-size: 0.82rem; }
+}
 
 /* === Toasts === */
 .vf-toast-region {
