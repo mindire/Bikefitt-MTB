@@ -8,7 +8,8 @@
  */
 
 import { LANDMARK_ORDER } from './kb.js';
-import { computeDynamicSummary } from './biomechanics.js';
+import { computeDynamicSummary } from './biomechanics.js?v=21';
+import { SIDE_INDICES, mapPoseToVeloFitLandmarks } from './pose-postprocessor.js?v=21';
 
 const SKELETON_SEGS = [
   ['ankle', 'knee'],
@@ -18,13 +19,16 @@ const SKELETON_SEGS = [
   ['elbow', 'wrist']
 ];
 
+const clamp01 = (v) => Math.max(0.02, Math.min(0.98, v));
+
 /**
- * Sample frames from a Video File/Blob at targetFps (default 12 fps, max 6s) and run poseService.
+ * Sample frames from a Video File/Blob at targetFps (default 12 fps, max 6s) and run crisp per-frame poseService.
  */
 export async function analyzeVideoFile(fileOrBlob, poseService, {
   fps = 12,
   maxSeconds = 6,
   bikeType = 'indoor_trainer',
+  enableTapeSnap = false,
   onProgress
 } = {}) {
   const url = URL.createObjectURL(fileOrBlob);
@@ -44,12 +48,11 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
     const totalFrames = Math.max(6, Math.min(72, Math.round(duration * fps)));
     const vw = video.videoWidth || 640;
     const vh = video.videoHeight || 480;
-    const scale = Math.min(1, 720 / Math.max(vw, vh));
+    const scale = Math.min(1, 768 / Math.max(vw, vh));
     const cw = Math.max(2, Math.round(vw * scale));
     const ch = Math.max(2, Math.round(vh * scale));
 
-    const frames = [];
-    let detectedFacing = true;
+    const detections = [];
 
     for (let i = 0; i < totalFrames; i++) {
       const t = (i / Math.max(1, totalFrames - 1)) * duration;
@@ -60,17 +63,10 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
       frameCanvas.height = ch;
       frameCanvas.getContext('2d').drawImage(video, 0, 0, cw, ch);
 
-      const tsMs = Math.round(t * 1000) + 1;
-      const res = await poseService.detect(frameCanvas, { timestampMs: tsMs });
+      // Crisp per-frame IMAGE inference (no VIDEO ROI lag or One-Euro damping on fast pedaling)
+      const res = await poseService.detect(frameCanvas, { includeRawPose: true });
       if (res && (res.status === 'SNAPPED_HIGH' || res.status === 'SNAPPED_CHECK') && res.landmarks) {
-        if (typeof res.facingRight === 'boolean') detectedFacing = res.facingRight;
-        frames.push({
-          timeSec: t,
-          image: frameCanvas,
-          landmarks: refineYellowTapeMarkers(res.landmarks, frameCanvas),
-          extraLandmarks: res.extraLandmarks || null,
-          facingRight: detectedFacing
-        });
+        detections.push({ timeSec: t, image: frameCanvas, res });
       }
 
       if (onProgress) {
@@ -78,20 +74,11 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
       }
     }
 
-    if (frames.length < 3) {
+    if (detections.length < 3) {
       throw new Error('Could not detect a clear side-view cyclist across enough video frames. Ensure full body is visible from the side.');
     }
 
-    const smoothedFrames = smoothFrameLandmarks(frames);
-    const summary = computeDynamicSummary(smoothedFrames, bikeType, cw, ch, detectedFacing);
-    return {
-      frames: smoothedFrames,
-      width: cw,
-      height: ch,
-      facingRight: detectedFacing,
-      fps,
-      summary
-    };
+    return finalizeSideViewClip(detections, cw, ch, fps, bikeType, { enableTapeSnap });
   } finally {
     video.src = '';
     try { URL.revokeObjectURL(url); } catch (_) {}
@@ -99,9 +86,144 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
 }
 
 /**
- * Optional Painter's Tape Auto-Snap:
- * Searches a 20px radius around each AI joint prediction for a bright yellow/neon tape dot
- * and gently snaps the joint to the exact tape centroid if a clear cluster (>= 10 px) is found.
+ * Pass 2: Lock a SINGLE consistent cameraSide & facingRight across the whole clip,
+ * repair any single-frame left/right leg swaps when knees/ankles cross, and reject
+ * isolated 1-frame spikes WITHOUT blurring real knee, ankle, foot, or hip motion.
+ */
+export function finalizeSideViewClip(detections, width, height, fps, bikeType, { enableTapeSnap = false } = {}) {
+  // 1. Confidence-weighted clip-global vote for cameraSide & facingRight
+  let rightSideWeight = 0;
+  let leftSideWeight = 0;
+  let facingRightVotes = 0;
+  let facingLeftVotes = 0;
+
+  for (const d of detections) {
+    const r = d.res;
+    const w = Math.max(0.25, Number.isFinite(r.sideConfidence) ? r.sideConfidence : 0.5);
+    if (r.cameraSide === 'left') leftSideWeight += w;
+    else rightSideWeight += w;
+
+    if (r.facingRight === false) facingLeftVotes += 1;
+    else facingRightVotes += 1;
+  }
+
+  const lockedFacing = facingRightVotes >= facingLeftVotes;
+  // When cameraSide vote is close, tie-break with physical facing (facingRight => right side faces camera)
+  const lockedSide =
+    Math.abs(rightSideWeight - leftSideWeight) < 0.35
+      ? (lockedFacing ? 'right' : 'left')
+      : (rightSideWeight >= leftSideWeight ? 'right' : 'left');
+
+  // 2. Re-extract every frame strictly on the locked camera-side leg & hip
+  const frames = detections.map((d) => {
+    const r = d.res;
+    let mapped = r;
+    if (Array.isArray(r.rawPose) && r.rawPose.length >= 29) {
+      const remapped = mapPoseToVeloFitLandmarks(
+        {
+          landmarks: [r.rawPose],
+          worldLandmarks: Array.isArray(r.rawWorldPose) ? [r.rawWorldPose] : []
+        },
+        width,
+        height,
+        { forceCameraSide: lockedSide, forceFacingRight: lockedFacing }
+      );
+      if (remapped && remapped.landmarks) mapped = remapped;
+    }
+
+    const landmarks = enableTapeSnap
+      ? refineYellowTapeMarkers(mapped.landmarks, d.image)
+      : Object.fromEntries(Object.entries(mapped.landmarks).map(([k, v]) => [k, { ...v }]));
+
+    return {
+      timeSec: d.timeSec,
+      image: d.image,
+      landmarks,
+      extraLandmarks: mapped.extraLandmarks ? { ...mapped.extraLandmarks } : null,
+      facingRight: lockedFacing,
+      _rawPose: Array.isArray(r.rawPose) ? r.rawPose : null
+    };
+  });
+
+  // 3. Anti-leg-swap continuity repair: if BlazePose momentarily labeled the far leg as the near leg
+  // during a crossed-leg frame, snap that single knee/ankle/foot back to the continuous near-leg track.
+  const otherIdx = SIDE_INDICES[lockedSide === 'right' ? 'left' : 'right'];
+  for (let i = 1; i < frames.length - 1; i++) {
+    const rawPose = frames[i]._rawPose;
+    if (!rawPose || rawPose.length < 29) continue;
+
+    for (const joint of ['knee', 'ankle']) {
+      const prev = frames[i - 1].landmarks?.[joint];
+      const curr = frames[i].landmarks?.[joint];
+      const next = frames[i + 1].landmarks?.[joint];
+      const otherRaw = rawPose[otherIdx[joint]];
+      if (!prev || !curr || !next || !otherRaw || !Number.isFinite(otherRaw.x) || !Number.isFinite(otherRaw.y)) {
+        continue;
+      }
+      const neighborDist = Math.hypot(next.x - prev.x, next.y - prev.y);
+      if (neighborDist > 0.28) continue;
+
+      const midX = (prev.x + next.x) * 0.5;
+      const midY = (prev.y + next.y) * 0.5;
+      const dCurr = Math.hypot(curr.x - midX, curr.y - midY);
+      const otherX = clamp01(otherRaw.x);
+      const otherY = clamp01(otherRaw.y);
+      const dOther = Math.hypot(otherX - midX, otherY - midY);
+
+      if (dCurr > 0.11 && dOther < dCurr * 0.55 && dOther < 0.09) {
+        frames[i].landmarks[joint] = {
+          ...curr,
+          x: otherX,
+          y: otherY
+        };
+        if (joint === 'ankle' && frames[i].extraLandmarks) {
+          const oHeel = rawPose[otherIdx.heel];
+          const oFoot = rawPose[otherIdx.foot];
+          if (oHeel && Number.isFinite(oHeel.x) && Number.isFinite(oHeel.y)) {
+            frames[i].extraLandmarks.heel = { x: clamp01(oHeel.x), y: clamp01(oHeel.y), visibility: oHeel.visibility ?? 0.5 };
+          }
+          if (oFoot && Number.isFinite(oFoot.x) && Number.isFinite(oFoot.y)) {
+            frames[i].extraLandmarks.foot = { x: clamp01(oFoot.x), y: clamp01(oFoot.y), visibility: oFoot.visibility ?? 0.5 };
+          }
+        }
+      }
+    }
+  }
+
+  // 4. Spike-only 1-frame outlier guard (preserves 100% of true knee/ankle/hip peaks with ZERO lag)
+  for (let i = 1; i < frames.length - 1; i++) {
+    for (const k of LANDMARK_ORDER) {
+      const prev = frames[i - 1].landmarks?.[k];
+      const curr = frames[i].landmarks?.[k];
+      const next = frames[i + 1].landmarks?.[k];
+      if (!prev || !curr || !next) continue;
+      const dNeighbors = Math.hypot(next.x - prev.x, next.y - prev.y);
+      const midX = (prev.x + next.x) * 0.5;
+      const midY = (prev.y + next.y) * 0.5;
+      const dJump = Math.hypot(curr.x - midX, curr.y - midY);
+      if (dNeighbors < 0.10 && dJump > 0.16) {
+        frames[i].landmarks[k] = { ...curr, x: midX, y: midY };
+      }
+    }
+  }
+
+  // Strip temporary rawPose references so frames stay lightweight
+  const cleanFrames = frames.map(({ _rawPose, ...rest }) => rest);
+  const summary = computeDynamicSummary(cleanFrames, bikeType, width, height, lockedFacing);
+  return {
+    frames: cleanFrames,
+    width,
+    height,
+    facingRight: lockedFacing,
+    cameraSide: lockedSide,
+    fps,
+    summary
+  };
+}
+
+/**
+ * Optional High-Specificity Neon Yellow Painter's Tape Auto-Snap (opt-in only):
+ * Uses strict bright highlighter-yellow thresholds so warm skin, wood floors, and beige walls never falsely trigger.
  */
 export function refineYellowTapeMarkers(landmarks, canvasEl) {
   if (!landmarks || !canvasEl || typeof canvasEl.getContext !== 'function') return landmarks;
@@ -109,13 +231,14 @@ export function refineYellowTapeMarkers(landmarks, canvasEl) {
   const h = canvasEl.height;
   if (!w || !h) return landmarks;
   const ctx = canvasEl.getContext('2d', { willReadFrequently: true });
-  const radius = Math.max(12, Math.round(Math.min(w, h) * 0.035));
+  const radius = Math.max(10, Math.round(Math.min(w, h) * 0.025));
   const out = {};
 
   for (const k of LANDMARK_ORDER) {
     const pt = landmarks[k];
     if (!pt) continue;
     out[k] = { ...pt };
+    if (k !== 'hip' && k !== 'knee' && k !== 'ankle') continue;
     try {
       const cx = Math.round(pt.x * w);
       const cy = Math.round(pt.y * h);
@@ -135,17 +258,17 @@ export function refineYellowTapeMarkers(landmarks, canvasEl) {
           const r = data[idx];
           const g = data[idx + 1];
           const b = data[idx + 2];
-          // Bright yellow / neon chartreuse painter's tape signature
-          if (r > 185 && g > 170 && b < 115 && (r - b) > 85 && (g - b) > 75) {
+          // Strict neon-yellow / highlighter chartreuse signature (excludes warm skin/wood/beige)
+          if (r > 210 && g > 205 && b < 85 && (r - b) > 130 && (g - b) > 125 && Math.abs(r - g) < 45) {
             sumX += sx + px;
             sumY += sy + py;
             count += 1;
           }
         }
       }
-      if (count >= 10 && count <= sw * sh * 0.45) {
-        out[k].x = Math.max(0.02, Math.min(0.98, (sumX / count) / w));
-        out[k].y = Math.max(0.02, Math.min(0.98, (sumY / count) / h));
+      if (count >= 16 && count <= sw * sh * 0.30) {
+        out[k].x = clamp01((sumX / count) / w);
+        out[k].y = clamp01((sumY / count) / h);
         out[k].tapeLocked = true;
       }
     } catch (_) {
@@ -156,76 +279,32 @@ export function refineYellowTapeMarkers(landmarks, canvasEl) {
 }
 
 /**
- * 3-point weighted temporal smoothing ([0.25, 0.5, 0.25]) across all 6 landmarks
- * to remove frame-to-frame AI jitter while preserving peak BDC/TDC angles.
- */
-function smoothFrameLandmarks(frames) {
-  if (!Array.isArray(frames) || frames.length < 3) return frames;
-  const smoothed = frames.map((f) => ({
-    ...f,
-    landmarks: { ...f.landmarks }
-  }));
-  for (let i = 1; i < frames.length - 1; i++) {
-    for (const k of LANDMARK_ORDER) {
-      const p = frames[i - 1].landmarks?.[k];
-      const c = frames[i].landmarks?.[k];
-      const n = frames[i + 1].landmarks?.[k];
-      if (p && c && n) {
-        smoothed[i].landmarks[k] = {
-          ...c,
-          x: p.x * 0.25 + c.x * 0.5 + n.x * 0.25,
-          y: p.y * 0.25 + c.y * 0.5 + n.y * 0.25
-        };
-      }
-    }
-  }
-  return smoothed;
-}
-
-/**
  * Analyze an array of pre-captured canvas frames (from the in-app self-timer video recorder)
- * directly through poseService using native MediaPipe VIDEO temporal tracking.
+ * directly through poseService using crisp per-frame IMAGE inference + clip-global side lock.
  */
 export async function analyzeCapturedFrames(rawFrames, width, height, poseService, {
   fps = 10,
   bikeType = 'indoor_trainer',
+  enableTapeSnap = false,
   onProgress
 } = {}) {
-  const frames = [];
-  let detectedFacing = true;
+  const detections = [];
   const total = rawFrames.length;
 
   for (let i = 0; i < total; i++) {
     const rf = rawFrames[i];
-    const tsMs = Math.round((rf.timeSec ?? i / fps) * 1000) + 1;
-    const res = await poseService.detect(rf.image, { timestampMs: tsMs });
+    const res = await poseService.detect(rf.image, { includeRawPose: true });
     if (res && (res.status === 'SNAPPED_HIGH' || res.status === 'SNAPPED_CHECK') && res.landmarks) {
-      if (typeof res.facingRight === 'boolean') detectedFacing = res.facingRight;
-      frames.push({
-        timeSec: rf.timeSec,
-        image: rf.image,
-        landmarks: refineYellowTapeMarkers(res.landmarks, rf.image),
-        extraLandmarks: res.extraLandmarks || null,
-        facingRight: detectedFacing
-      });
+      detections.push({ timeSec: rf.timeSec, image: rf.image, res });
     }
     if (onProgress) onProgress((i + 1) / Math.max(1, total), i + 1, total);
   }
 
-  if (frames.length < 3) {
+  if (detections.length < 3) {
     throw new Error('Could not detect a clear side-view cyclist across enough frames. Ensure your full body is inside the framing guide.');
   }
 
-  const smoothedFrames = smoothFrameLandmarks(frames);
-  const summary = computeDynamicSummary(smoothedFrames, bikeType, width, height, detectedFacing);
-  return {
-    frames: smoothedFrames,
-    width,
-    height,
-    facingRight: detectedFacing,
-    fps,
-    summary
-  };
+  return finalizeSideViewClip(detections, width, height, fps, bikeType, { enableTapeSnap });
 }
 
 /**
@@ -241,8 +320,7 @@ export async function analyzeRearViewFrames(rawFrames, poseService, { fps = 10, 
 
   for (let i = 0; i < total; i++) {
     const rf = rawFrames[i];
-    const tsMs = Math.round((rf.timeSec ?? i / fps) * 1000) + 1;
-    const res = await poseService.detect(rf.image, { timestampMs: tsMs, includeRawPose: true });
+    const res = await poseService.detect(rf.image, { includeRawPose: true });
     const pose = res?.rawPose;
     if (Array.isArray(pose) && pose.length >= 29) {
       const lHip = pose[23], rHip = pose[24];

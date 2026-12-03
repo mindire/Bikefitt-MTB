@@ -70,8 +70,8 @@ self.addEventListener('message', async (event) => {
         },
         runningMode: 'IMAGE',
         numPoses: 1,
-        minPoseDetectionConfidence: 0.40,
-        minPosePresenceConfidence: 0.40,
+        minPoseDetectionConfidence: 0.35,
+        minPosePresenceConfidence: 0.35,
         outputSegmentationMasks: false,
       });
       currentRunningMode = 'IMAGE';
@@ -82,7 +82,7 @@ self.addEventListener('message', async (event) => {
     }
 
     if (type === 'detect') {
-      const { bitmap, timestampMs } = msg;
+      const { bitmap, timestampMs, useVideoMode } = msg;
       try {
         if (!landmarker) {
           throw new Error('PoseLandmarker is not initialized.');
@@ -91,7 +91,8 @@ self.addEventListener('message', async (event) => {
           throw new Error('Invalid image bitmap dimensions (width and height must be > 0).');
         }
 
-        const wantVideo = Number.isFinite(timestampMs);
+        // Default to crisp per-frame IMAGE mode for 10-15 fps cycling (avoids VIDEO ROI lag & One-Euro damping)
+        const wantVideo = Boolean(useVideoMode) && Number.isFinite(timestampMs);
         const targetMode = wantVideo ? 'VIDEO' : 'IMAGE';
         if (currentRunningMode !== targetMode && typeof landmarker.setOptions === 'function') {
           await landmarker.setOptions({ runningMode: targetMode });

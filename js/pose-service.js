@@ -8,7 +8,7 @@
  * Node-import-safe: no unconditional top-level browser globals are accessed.
  */
 
-import { mapPoseToVeloFitLandmarks } from './pose-postprocessor.js';
+import { mapPoseToVeloFitLandmarks } from './pose-postprocessor.js?v=21';
 
 export const POSE_STATES = Object.freeze({
   IDLE: 'IDLE',
@@ -27,7 +27,7 @@ const DEFAULT_CACHE_NAME = 'velofit-ai-v1';
 const DEFAULT_MAX_DIM = 1024;
 const DEFAULT_DETECT_TIMEOUT_MS = 15000;
 
-const DEFAULT_WORKER_URL = new URL('./pose.worker.mjs', import.meta.url).href;
+const DEFAULT_WORKER_URL = new URL('./pose.worker.mjs?v=21', import.meta.url).href;
 const DEFAULT_VISION_BUNDLE_URL = new URL('../vendor/mediapipe/vision_bundle.mjs', import.meta.url).href;
 const DEFAULT_WASM_BASE_URL = new URL('../vendor/mediapipe/wasm', import.meta.url).href;
 const DEFAULT_MODEL_URL = new URL('../vendor/mediapipe/models/pose_landmarker_full.task', import.meta.url).href;
@@ -357,9 +357,10 @@ async function createWorkerAdapter({ workerUrl, visionBundleUrl, wasmBaseUrl, mo
       } else {
         prepared.markBitmapTransferred?.();
       }
-      const payload = Number.isFinite(opts.timestampMs)
-        ? { type: 'detect', bitmap, timestampMs: opts.timestampMs }
-        : { type: 'detect', bitmap };
+      const payload =
+        opts.useVideoMode && Number.isFinite(opts.timestampMs)
+          ? { type: 'detect', bitmap, timestampMs: opts.timestampMs, useVideoMode: true }
+          : { type: 'detect', bitmap };
       const reply = await callWorker(payload, [bitmap]);
       return reply.result;
     },
@@ -405,8 +406,8 @@ async function createMainThreadAdapter({ visionBundleUrl, wasmBaseUrl, modelByte
     },
     runningMode: 'IMAGE',
     numPoses: 1,
-    minPoseDetectionConfidence: 0.40,
-    minPosePresenceConfidence: 0.40,
+    minPoseDetectionConfidence: 0.35,
+    minPosePresenceConfidence: 0.35,
     outputSegmentationMasks: false,
   });
   let currentMode = 'IMAGE';
@@ -417,7 +418,7 @@ async function createMainThreadAdapter({ visionBundleUrl, wasmBaseUrl, modelByte
     needsBitmap: false,
     async detect(prepared, opts = {}) {
       const input = prepared.canvas || prepared.bitmap || prepared.source;
-      const wantVideo = Number.isFinite(opts.timestampMs);
+      const wantVideo = Boolean(opts.useVideoMode) && Number.isFinite(opts.timestampMs);
       const targetMode = wantVideo ? 'VIDEO' : 'IMAGE';
       if (currentMode !== targetMode && typeof landmarker.setOptions === 'function') {
         await landmarker.setOptions({ runningMode: targetMode });
@@ -897,21 +898,26 @@ export function createPoseService(options = {}) {
         return { status: 'STALE', stale: true };
       }
 
-      // 3. Run inference (IMAGE or native VIDEO tracking mode when timestampMs provided)
+      // 3. Run inference (crisp IMAGE mode by default; optional VIDEO mode only if useVideoMode: true)
       setState(POSE_STATES.DETECTING, onStateChange);
-      const detectArgs = Number.isFinite(detectOptions.timestampMs)
-        ? { timestampMs: detectOptions.timestampMs }
-        : {};
+      const detectArgs =
+        detectOptions.useVideoMode && Number.isFinite(detectOptions.timestampMs)
+          ? { timestampMs: detectOptions.timestampMs, useVideoMode: true }
+          : {};
       const rawResult = await runWithTimeout(adapter.detect(prepared, detectArgs), detectTimeoutMs);
 
       if (isStale()) {
         return { status: 'STALE', stale: true };
       }
 
-      // 4. Post-process into VeloFit 6-pin format (+ optional raw 33-point pose for Rear-View analysis)
-      const mapped = mapPoseToVeloFitLandmarks(rawResult, prepared.width, prepared.height);
+      // 4. Post-process into VeloFit 6-pin format (+ optional raw 33-point pose for video side-locking & Rear-View)
+      const mapped = mapPoseToVeloFitLandmarks(rawResult, prepared.width, prepared.height, {
+        forceCameraSide: detectOptions.forceCameraSide,
+        forceFacingRight: detectOptions.forceFacingRight,
+      });
       if (detectOptions.includeRawPose) {
         mapped.rawPose = Array.isArray(rawResult?.landmarks?.[0]) ? rawResult.landmarks[0] : null;
+        mapped.rawWorldPose = Array.isArray(rawResult?.worldLandmarks?.[0]) ? rawResult.worldLandmarks[0] : null;
       }
 
       if (checkOverridden()) {

@@ -513,7 +513,7 @@ export function createCameraController(elements, callbacks = {}) {
       return;
     }
 
-    const fps = 10;
+    const fps = 12;
     const totalTarget = recordSec * fps;
     const capturedFrames = [];
     let finalW = 0;

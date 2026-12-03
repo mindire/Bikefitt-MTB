@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'velofit-shell-v20';
+const SHELL_CACHE = 'velofit-shell-v21';
 const AI_CACHE = 'velofit-ai-v1';
 
 const SHELL_ASSETS = [
@@ -12,15 +12,15 @@ const SHELL_ASSETS = [
   './icons/apple-touch-icon-180.png',
   './js/kb.js',
   './js/units.js',
-  './js/biomechanics.js',
+  './js/biomechanics.js?v=21',
   './js/demo-generator.js',
-  './js/pose-postprocessor.js',
-  './js/pose.worker.mjs',
-  './js/pose-service.js',
+  './js/pose-postprocessor.js?v=21',
+  './js/pose.worker.mjs?v=21',
+  './js/pose-service.js?v=21',
   './js/storage.js',
   './js/canvas-editor.js',
-  './js/camera.js?v=20',
-  './js/video-analyzer.js',
+  './js/camera.js?v=21',
+  './js/video-analyzer.js?v=21',
   './js/diagrams.js',
   './images/cyclist-tape-guide.jpg',
   './images/cyclist-anatomy-base.jpg',
@@ -31,7 +31,7 @@ const SHELL_ASSETS = [
   './images/closeup-foot-ankle.jpg',
   './images/closeup-saddle.jpg',
   './js/history-ui.js',
-  './js/app.js?v=20'
+  './js/app.js?v=21'
 ];
 
 self.addEventListener('install', (event) => {

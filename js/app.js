@@ -34,12 +34,12 @@ import {
   extractPainRisks,
   generateRecommendations,
   mirrorLandmarks
-} from './biomechanics.js';
+} from './biomechanics.js?v=21';
 import { createDemoRider, getDefaultLandmarks } from './demo-generator.js';
-import { POSE_STATES, createPoseService } from './pose-service.js';
+import { POSE_STATES, createPoseService } from './pose-service.js?v=21';
 import { compressPhotoForStorage, storage } from './storage.js';
 import { createCanvasEditor, loadNormalizedImage } from './canvas-editor.js';
-import { createCameraController } from './camera.js?v=20';
+import { createCameraController } from './camera.js?v=21';
 import { createHistoryController } from './history-ui.js';
 import {
   analyzeCapturedFrames,
@@ -50,7 +50,7 @@ import {
   drawAngleGraph,
   drawDynamicFrame,
   refineYellowTapeMarkers
-} from './video-analyzer.js';
+} from './video-analyzer.js?v=21';
 import {
   renderInteractivePainMap,
   renderPainZoneSvg,

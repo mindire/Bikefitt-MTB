@@ -793,17 +793,30 @@ export function computeDynamicSummary(
 
   if (series.length === 0) return null;
 
-  // Multi-stroke peak detection: find all local BDC maxima and TDC minima (min 4-frame separation)
+  // Multi-stroke peak detection with amplitude gating so mid-stroke wobbles never pollute BDC/TDC or RPM
+  const ankleSpan = Math.max(0, maxAnkleY - minAnkleY);
+  const bdcFloor = maxAnkleY - ankleSpan * 0.28;
+  const tdcCeil = minAnkleY + ankleSpan * 0.28;
   const bdcIndices = [];
   const tdcIndices = [];
   for (let i = 1; i < series.length - 1; i++) {
     const prev = series[i - 1].ankleY;
     const curr = series[i].ankleY;
     const next = series[i + 1].ankleY;
-    if (curr >= prev && curr >= next && (bdcIndices.length === 0 || i - bdcIndices[bdcIndices.length - 1] >= 4)) {
+    if (
+      curr >= prev &&
+      curr >= next &&
+      (ankleSpan < 0.02 || curr >= bdcFloor) &&
+      (bdcIndices.length === 0 || i - bdcIndices[bdcIndices.length - 1] >= 4)
+    ) {
       bdcIndices.push(i);
     }
-    if (curr <= prev && curr <= next && (tdcIndices.length === 0 || i - tdcIndices[tdcIndices.length - 1] >= 4)) {
+    if (
+      curr <= prev &&
+      curr <= next &&
+      (ankleSpan < 0.02 || curr <= tdcCeil) &&
+      (tdcIndices.length === 0 || i - tdcIndices[tdcIndices.length - 1] >= 4)
+    ) {
       tdcIndices.push(i);
     }
   }
@@ -855,18 +868,13 @@ export function computeDynamicSummary(
   const bdc = bdcMetrics;
   const tdc = tdcMetrics;
 
-  // 3-frame moving average on hipY to filter out single-frame AI jitter / handheld micro-shake
-  let smoothMinHipY = Infinity;
-  let smoothMaxHipY = -Infinity;
-  for (let i = 0; i < series.length; i++) {
-    const prev = series[Math.max(0, i - 1)].hipY;
-    const curr = series[i].hipY;
-    const next = series[Math.min(series.length - 1, i + 1)].hipY;
-    const avg = (prev + curr + next) / 3;
-    if (avg < smoothMinHipY) smoothMinHipY = avg;
-    if (avg > smoothMaxHipY) smoothMaxHipY = avg;
-  }
-  const hipBouncePct = Math.round(Math.max(0, (smoothMaxHipY - smoothMinHipY) * 100) * 10) / 10;
+  // Robust trimmed hip bounce (5th–95th percentile of raw un-damped hipY):
+  // preserves true 2x-cadence pelvic bounce while rejecting single-frame outlier spikes.
+  const sortedHipY = series.map((s) => s.hipY).sort((a, b) => a - b);
+  const trimIdx = sortedHipY.length >= 12 ? Math.max(1, Math.floor(sortedHipY.length * 0.05)) : 0;
+  const robustMinHipY = sortedHipY[trimIdx];
+  const robustMaxHipY = sortedHipY[sortedHipY.length - 1 - trimIdx];
+  const hipBouncePct = Math.round(Math.max(0, (robustMaxHipY - robustMinHipY) * 100) * 10) / 10;
   const usedTrueFoot = series.some((s) => s.hasFoot);
   const rawAnkleSpan = Math.max(0, maxAnkleAngle - minAnkleAngle);
   const ankleRangeDeg = Math.round(Math.min(45, usedTrueFoot ? rawAnkleSpan : rawAnkleSpan * 0.45) * 10) / 10;

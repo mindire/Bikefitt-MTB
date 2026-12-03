@@ -374,7 +374,7 @@ function fallbackCoordinateForKey(keyIndex, rawCoords, facingRight) {
  * @param {number} [imageWidth=1]
  * @param {number} [imageHeight=1]
  */
-export function mapPoseToVeloFitLandmarks(result, imageWidth = 1, imageHeight = 1) {
+export function mapPoseToVeloFitLandmarks(result, imageWidth = 1, imageHeight = 1, options = {}) {
   if (
     !result ||
     !Array.isArray(result.landmarks) ||
@@ -393,8 +393,18 @@ export function mapPoseToVeloFitLandmarks(result, imageWidth = 1, imageHeight = 
   const pose = result.landmarks[0];
   const worldPose = Array.isArray(result.worldLandmarks) ? result.worldLandmarks[0] : undefined;
 
-  const { cameraSide, sideConfidence } = selectCameraSide(pose, worldPose);
-  const { facingRight, isMirroredOrAmbiguous } = detectFacingRight(pose, cameraSide);
+  const sideSelection = selectCameraSide(pose, worldPose);
+  const cameraSide =
+    options?.forceCameraSide === 'left' || options?.forceCameraSide === 'right'
+      ? options.forceCameraSide
+      : sideSelection.cameraSide;
+  const sideConfidence = sideSelection.sideConfidence;
+  const facingDetection = detectFacingRight(pose, cameraSide);
+  const facingRight =
+    typeof options?.forceFacingRight === 'boolean'
+      ? options.forceFacingRight
+      : facingDetection.facingRight;
+  const isMirroredOrAmbiguous = facingDetection.isMirroredOrAmbiguous;
   const idx = SIDE_INDICES[cameraSide];
 
   let validCount = 0;
