@@ -1860,3 +1860,217 @@ body {
   border-color: var(--color-accent);
   outline: none;
 }
+
+/* ==========================================================================
+   VeloFit v3.3 — Native Mobile Trail & Road App Layout
+   Thumb-friendly fixed bottom tab bar, forest-pine & chalk palette,
+   large 52px touch targets, clean un-nested mobile flow.
+   ========================================================================== */
+:root {
+  --background: #f6f7f4;
+  --card: #ffffff;
+  --border: #e4e7e2;
+  --foreground: #141c17;
+  --muted-foreground: #5c6961;
+  --primary: #1b5e3c;
+  --primary-foreground: #ffffff;
+  --link: #1b5e3c;
+  --success: #1b5e3c;
+  --warning: #c27803;
+  --error: #c81e1e;
+
+  --color-bg: var(--background);
+  --color-surface: var(--card);
+  --color-surface-subtle: #edf1ec;
+  --color-surface-elevated: #ffffff;
+  --color-border: var(--border);
+  --color-border-strong: #cdd5cc;
+  --color-text: var(--foreground);
+  --color-text-muted: var(--muted-foreground);
+  --color-accent: var(--primary);
+  --color-accent-fg: var(--primary-foreground);
+  --color-accent-soft: rgba(27, 94, 60, 0.11);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-error: var(--error);
+
+  --vf-primary: var(--primary);
+  --vf-success: var(--success);
+  --vf-warning: var(--warning);
+  --vf-error: var(--error);
+  --vf-muted: var(--muted-foreground);
+  --vf-fg: var(--foreground);
+  --vf-surface-alt: var(--color-surface-subtle);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0f1412;
+    --card: #171f1b;
+    --border: #26332c;
+    --foreground: #f1f5f2;
+    --muted-foreground: #9aa8a0;
+    --primary: #2fb373;
+    --primary-foreground: #09140e;
+    --link: #4ade80;
+    --success: #2fb373;
+    --warning: #f59e0b;
+    --error: #f87171;
+
+    --color-surface-subtle: #1e2924;
+    --color-surface-elevated: #212e28;
+    --color-border-strong: #34453c;
+    --color-accent-soft: rgba(47, 179, 115, 0.16);
+  }
+}
+
+/* Native Mobile Bottom Tab Bar (< 768px) */
+@media (max-width: 767px) {
+  .vf-shell {
+    padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .vf-header {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    padding: 0.65rem 0.9rem;
+    background: var(--color-surface);
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .vf-header-inner {
+    padding: 0;
+  }
+
+  .vf-brand-subtitle {
+    display: none;
+  }
+
+  .vf-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 50;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0;
+    padding: 0.35rem 0.4rem calc(0.45rem + env(safe-area-inset-bottom, 0px));
+    background: var(--color-surface);
+    border-top: 1px solid var(--color-border);
+    box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.08);
+  }
+
+  .vf-nav-tab {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 48px;
+    padding: 0.4rem 0.25rem;
+    border-bottom: none;
+    border-radius: 10px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    text-align: center;
+  }
+
+  .vf-nav-tab.active {
+    background: var(--color-accent-soft);
+    color: var(--color-accent);
+  }
+
+  .vf-main {
+    padding: 0.85rem 0.85rem 1.5rem;
+  }
+
+  /* Big, effortless 52px touchscreen buttons */
+  .vf-photo-actions {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0.65rem;
+  }
+
+  .vf-btn {
+    min-height: 48px;
+    padding: 0.75rem 1rem;
+    font-size: 0.92rem;
+    border-radius: 12px;
+  }
+
+  .vf-btn--primary {
+    min-height: 52px;
+    font-size: 0.96rem;
+    font-weight: 700;
+  }
+
+  .vf-btn--sm {
+    min-height: 42px;
+    padding: 0.5rem 0.85rem;
+    font-size: 0.82rem;
+  }
+
+  .vf-card {
+    border-radius: 14px;
+    padding: 1.05rem;
+    border: 1px solid var(--color-border);
+    box-shadow: none;
+  }
+
+  .vf-card .vf-card {
+    border: none;
+    padding: 0.75rem;
+  }
+}
+
+/* Clean, calm visual polish across all screen sizes */
+.vf-brand-badge {
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  border-radius: 10px;
+}
+
+.vf-stepper {
+  border-radius: 12px;
+  padding: 4px;
+}
+
+.vf-step-btn {
+  min-height: 42px;
+  border-radius: 9px;
+}
+
+.vf-step-btn.active {
+  background: var(--color-surface);
+  color: var(--color-accent);
+  font-weight: 700;
+}
+
+.vf-profile-card {
+  min-height: 60px;
+  padding: 0.85rem;
+  border-radius: 12px;
+}
+
+.vf-profile-card.active {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+  box-shadow: none;
+}
+
+.vf-rec-card {
+  border-left: 4px solid var(--color-accent);
+  border-radius: 12px;
+}
+
+.vf-badge--accent,
+.vf-badge--success {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  border: none;
+}
+
+.vf-unit-btn.active {
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+}
