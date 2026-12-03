@@ -233,7 +233,14 @@ export function createCameraController(elements, callbacks = {}) {
       }
       playBeep(1320, 200);
       close();
-      if (callbacks.onVideoFramesCapture && capturedFrames.length >= 3) {
+      if (mode === 'rear' && callbacks.onRearFramesCapture && capturedFrames.length >= 3) {
+        callbacks.onRearFramesCapture({
+          frames: capturedFrames,
+          width: finalW || 640,
+          height: finalH || 480,
+          fps
+        });
+      } else if (callbacks.onVideoFramesCapture && capturedFrames.length >= 3) {
         callbacks.onVideoFramesCapture({
           frames: capturedFrames,
           width: finalW || 640,
@@ -304,6 +311,8 @@ export function createCameraController(elements, callbacks = {}) {
         countdownId = null;
         if (mode === 'video') {
           startVideoRecording(6);
+        } else if (mode === 'rear') {
+          startVideoRecording(5);
         } else {
           cancelCountdown();
           captureFrame();
@@ -328,23 +337,27 @@ export function createCameraController(elements, callbacks = {}) {
   }
 
   function open(initialTimerSec, openMode = 'photo') {
-    mode = openMode === 'video' ? 'video' : 'photo';
+    mode = openMode === 'video' ? 'video' : openMode === 'rear' ? 'rear' : 'photo';
     if (initialTimerSec && [5, 10, 15].includes(initialTimerSec)) {
       timerSec = initialTimerSec;
     }
     const titleEl = document.getElementById('camera-modal-title');
     if (titleEl) {
       titleEl.textContent =
-        mode === 'video'
-          ? 'Self-Timer Video Recorder (6s Clip)'
-          : 'Self-Timer Side-Profile Camera';
+        mode === 'rear'
+          ? '5s Rear-View Check (Pelvis & Knee Tracking)'
+          : mode === 'video'
+            ? 'Self-Timer Video Recorder (6s Clip)'
+            : 'Self-Timer Side-Profile Camera';
     }
     const overlayText = document.getElementById('camera-overlay-hint');
     if (overlayText) {
       overlayText.textContent =
-        mode === 'video'
-          ? 'Align wheels level · Pedal smoothly for 6s after beep'
-          : "Align wheels level · Camera-side crank at 6 o'clock (BDC)";
+        mode === 'rear'
+          ? 'Center camera directly behind saddle · Pedal smoothly for 5s'
+          : mode === 'video'
+            ? 'Align wheels level · Pedal smoothly for 6s after beep'
+            : "Align wheels level · Camera-side crank at 6 o'clock (BDC)";
     }
     cancelCountdown();
     updateTimerButtons();

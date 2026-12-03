@@ -43,6 +43,8 @@ import { createCameraController } from './camera.js';
 import { createHistoryController } from './history-ui.js';
 import {
   analyzeCapturedFrames,
+  analyzeRearViewFile,
+  analyzeRearViewFrames,
   analyzeVideoFile,
   createDynamicDemoClip,
   drawAngleGraph,
@@ -1110,6 +1112,90 @@ async function handleLiveVideoFrames({ frames, width, height, fps }) {
   }
 }
 
+function showRearViewReport(report) {
+  const modal = document.getElementById('rear-report-modal');
+  const body = document.getElementById('rear-report-body');
+  if (!modal || !body) return;
+  body.innerHTML = `
+    <div class="vf-live-angles">
+      <div class="vf-angle-pill">
+        <span class="vf-card-subtitle">Pelvic Drop</span>
+        <strong class="vf-mono">${report.pelvicDropDeg.toFixed(1)}°</strong>
+        <span class="vf-card-subtitle">Target &lt; 5.5°</span>
+      </div>
+      <div class="vf-angle-pill">
+        <span class="vf-card-subtitle">Left Knee</span>
+        <strong class="vf-mono">${report.leftValgusPct > 0 ? '+' : ''}${report.leftValgusPct.toFixed(0)}%</strong>
+        <span class="vf-card-subtitle">${report.leftValgusPct > 14 ? 'Valgus' : report.leftValgusPct < -16 ? 'Varus' : 'Neutral'}</span>
+      </div>
+      <div class="vf-angle-pill">
+        <span class="vf-card-subtitle">Right Knee</span>
+        <strong class="vf-mono">${report.rightValgusPct > 0 ? '+' : ''}${report.rightValgusPct.toFixed(0)}%</strong>
+        <span class="vf-card-subtitle">${report.rightValgusPct > 14 ? 'Valgus' : report.rightValgusPct < -16 ? 'Varus' : 'Neutral'}</span>
+      </div>
+    </div>
+    ${report.findings
+      .map(
+        (f) => `
+      <div class="vf-pain-adj-card">
+        <strong>${escapeHtml(f.title)}</strong>
+        <div class="vf-card-subtitle">${escapeHtml(f.detail)}</div>
+      </div>
+    `
+      )
+      .join('')}
+  `;
+  modal.classList.remove('vf-hidden');
+  modal.setAttribute('aria-hidden', 'false');
+}
+
+async function handleRearViewUpload(file) {
+  const progWrap = document.getElementById('video-progress-wrap');
+  const progBar = document.getElementById('video-progress-bar');
+  const progPct = document.getElementById('video-progress-pct');
+  const progTxt = document.getElementById('video-progress-text');
+  if (progWrap) progWrap.classList.remove('vf-hidden');
+  try {
+    const report = await analyzeRearViewFile(file, poseService, {
+      onProgress: (ratio, cur, total) => {
+        const pct = Math.round(ratio * 100);
+        if (progBar) progBar.style.width = `${pct}%`;
+        if (progPct) progPct.textContent = `${pct}%`;
+        if (progTxt) progTxt.textContent = `Analyzing rear-view frame ${cur}/${total}…`;
+      }
+    });
+    if (progWrap) progWrap.classList.add('vf-hidden');
+    showRearViewReport(report);
+  } catch (err) {
+    if (progWrap) progWrap.classList.add('vf-hidden');
+    showToast(err && err.message ? err.message : 'Could not analyze rear-view clip.', 'error');
+  }
+}
+
+async function handleRearViewFrames({ frames, fps }) {
+  const progWrap = document.getElementById('video-progress-wrap');
+  const progBar = document.getElementById('video-progress-bar');
+  const progPct = document.getElementById('video-progress-pct');
+  const progTxt = document.getElementById('video-progress-text');
+  if (progWrap) progWrap.classList.remove('vf-hidden');
+  try {
+    const report = await analyzeRearViewFrames(frames, poseService, {
+      fps,
+      onProgress: (ratio, cur, total) => {
+        const pct = Math.round(ratio * 100);
+        if (progBar) progBar.style.width = `${pct}%`;
+        if (progPct) progPct.textContent = `${pct}%`;
+        if (progTxt) progTxt.textContent = `Analyzing rear-view frame ${cur}/${total}…`;
+      }
+    });
+    if (progWrap) progWrap.classList.add('vf-hidden');
+    showRearViewReport(report);
+  } catch (err) {
+    if (progWrap) progWrap.classList.add('vf-hidden');
+    showToast(err && err.message ? err.message : 'Could not analyze rear-view recording.', 'error');
+  }
+}
+
 function updateComparePrevButton() {
   const btn = document.getElementById('compare-prev-btn');
   if (!btn || !historyCtrl) return;
@@ -1554,6 +1640,7 @@ async function boot() {
       onCapture: ({ image }) => ingestRealPhoto(image),
       onVideoCapture: (blob) => handleVideoUpload(blob),
       onVideoFramesCapture: (payload) => handleLiveVideoFrames(payload),
+      onRearFramesCapture: (payload) => handleRearViewFrames(payload),
       onTimerChange: (sec) => storage.savePreferences({ timerSec: sec })
     }
   );
@@ -1635,6 +1722,20 @@ async function boot() {
   document.getElementById('open-video-timer-btn')?.addEventListener('click', () =>
     cameraCtrl.open(prefs.timerSec || 5, 'video')
   );
+  document.getElementById('open-rear-timer-btn')?.addEventListener('click', () =>
+    cameraCtrl.open(prefs.timerSec || 5, 'rear')
+  );
+  document.getElementById('rear-video-input')?.addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (file) handleRearViewUpload(file);
+  });
+  const closeRearModal = () => {
+    const m = document.getElementById('rear-report-modal');
+    if (m) { m.classList.add('vf-hidden'); m.setAttribute('aria-hidden', 'true'); }
+  };
+  document.getElementById('close-rear-modal-btn')?.addEventListener('click', closeRearModal);
+  document.getElementById('done-rear-modal-btn')?.addEventListener('click', closeRearModal);
   document.getElementById('demo-road-btn').addEventListener('click', () => {
     stopDynamicPlayback();
     state.dynamicClip = null;

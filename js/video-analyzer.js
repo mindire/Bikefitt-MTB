@@ -60,7 +60,8 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
       frameCanvas.height = ch;
       frameCanvas.getContext('2d').drawImage(video, 0, 0, cw, ch);
 
-      const res = await poseService.detect(frameCanvas, {});
+      const tsMs = Math.round(t * 1000) + 1;
+      const res = await poseService.detect(frameCanvas, { timestampMs: tsMs });
       if (res && (res.status === 'SNAPPED_HIGH' || res.status === 'SNAPPED_CHECK') && res.landmarks) {
         if (typeof res.facingRight === 'boolean') detectedFacing = res.facingRight;
         frames.push({
@@ -183,7 +184,7 @@ function smoothFrameLandmarks(frames) {
 
 /**
  * Analyze an array of pre-captured canvas frames (from the in-app self-timer video recorder)
- * directly through poseService without needing video decoding or seeking.
+ * directly through poseService using native MediaPipe VIDEO temporal tracking.
  */
 export async function analyzeCapturedFrames(rawFrames, width, height, poseService, {
   fps = 10,
@@ -196,7 +197,8 @@ export async function analyzeCapturedFrames(rawFrames, width, height, poseServic
 
   for (let i = 0; i < total; i++) {
     const rf = rawFrames[i];
-    const res = await poseService.detect(rf.image, {});
+    const tsMs = Math.round((rf.timeSec ?? i / fps) * 1000) + 1;
+    const res = await poseService.detect(rf.image, { timestampMs: tsMs });
     if (res && (res.status === 'SNAPPED_HIGH' || res.status === 'SNAPPED_CHECK') && res.landmarks) {
       if (typeof res.facingRight === 'boolean') detectedFacing = res.facingRight;
       frames.push({
@@ -224,6 +226,144 @@ export async function analyzeCapturedFrames(rawFrames, width, height, poseServic
     fps,
     summary
   };
+}
+
+/**
+ * 5-Second Rear-View Analyzer:
+ * Measures true Lateral Pelvic Drop (hip tilt left/right) and Left/Right Knee Tracking
+ * (Valgus inward collapse vs Varus outward flare) from MediaPipe 33-point raw poses.
+ */
+export async function analyzeRearViewFrames(rawFrames, poseService, { fps = 10, onProgress } = {}) {
+  const hipTilts = [];
+  const leftKneeDevs = [];
+  const rightKneeDevs = [];
+  const total = rawFrames.length;
+
+  for (let i = 0; i < total; i++) {
+    const rf = rawFrames[i];
+    const tsMs = Math.round((rf.timeSec ?? i / fps) * 1000) + 1;
+    const res = await poseService.detect(rf.image, { timestampMs: tsMs, includeRawPose: true });
+    const pose = res?.rawPose;
+    if (Array.isArray(pose) && pose.length >= 29) {
+      const lHip = pose[23], rHip = pose[24];
+      const lKnee = pose[25], rKnee = pose[26];
+      const lAnkle = pose[27], rAnkle = pose[28];
+      if (lHip && rHip && Math.abs(rHip.x - lHip.x) > 0.03) {
+        const tiltDeg = Math.atan2(rHip.y - lHip.y, Math.abs(rHip.x - lHip.x)) * (180 / Math.PI);
+        hipTilts.push(tiltDeg);
+
+        const hipSpan = Math.abs(rHip.x - lHip.x);
+        const midX = (lHip.x + rHip.x) / 2;
+        // Positive = inward collapse (valgus toward bike frame); Negative = outward flare (varus)
+        if (lKnee && lAnkle) {
+          const lineX = (lHip.x + lAnkle.x) / 2;
+          const inward = (lKnee.x - lineX) * (midX > lHip.x ? 1 : -1);
+          leftKneeDevs.push((inward / hipSpan) * 100);
+        }
+        if (rKnee && rAnkle) {
+          const lineX = (rHip.x + rAnkle.x) / 2;
+          const inward = (rKnee.x - lineX) * (midX < rHip.x ? -1 : 1);
+          rightKneeDevs.push((inward / hipSpan) * 100);
+        }
+      }
+    }
+    if (onProgress) onProgress((i + 1) / Math.max(1, total), i + 1, total);
+  }
+
+  if (hipTilts.length < 3) {
+    throw new Error('Could not detect hips and knees from behind. Film directly behind the saddle with both legs visible.');
+  }
+
+  const maxTilt = Math.max(...hipTilts);
+  const minTilt = Math.min(...hipTilts);
+  const pelvicDropDeg = Math.round((maxTilt - minTilt) * 10) / 10;
+  const avgArr = (arr) => (arr.length ? Math.round((arr.reduce((a, b) => a + b, 0) / arr.length) * 10) / 10 : 0);
+  const leftValgusPct = avgArr(leftKneeDevs);
+  const rightValgusPct = avgArr(rightKneeDevs);
+
+  const findings = [];
+  if (pelvicDropDeg > 5.5) {
+    findings.push({
+      severity: 'adjust',
+      title: `Excessive Lateral Pelvic Drop (${pelvicDropDeg.toFixed(1)}° rock)`,
+      detail: 'Your hips are dropping side-to-side at the bottom of the stroke — classic sign of a saddle 4–8 mm too high (causes lower back pain & saddle sores).',
+      painId: 'saddle_area'
+    });
+  } else {
+    findings.push({
+      severity: 'optimal',
+      title: `Stable Pelvis (${pelvicDropDeg.toFixed(1)}° lateral rock)`,
+      detail: 'Pelvic drop is under 5.5° — hips stay steady and level on the saddle.'
+    });
+  }
+
+  const maxValgus = Math.max(leftValgusPct, rightValgusPct);
+  const minValgus = Math.min(leftValgusPct, rightValgusPct);
+  if (maxValgus > 14) {
+    findings.push({
+      severity: 'borderline',
+      title: `Inward Knee Collapse / Valgus (+${maxValgus.toFixed(0)}%)`,
+      detail: 'Knee dives inward toward the top tube during the downstroke. Add arch-support insoles, check cleat rotation, and ensure shoes have solid midfoot support.',
+      painId: 'knee_inside'
+    });
+  } else if (minValgus < -16) {
+    findings.push({
+      severity: 'borderline',
+      title: `Outward Knee Flare / Varus (${minValgus.toFixed(0)}%)`,
+      detail: 'Knee tracks outward away from the frame. Consider +2 mm pedal spacers (wider Q-factor) or check cleat float and hip mobility.',
+      painId: 'knee_outside'
+    });
+  } else {
+    findings.push({
+      severity: 'optimal',
+      title: 'Clean Vertical Knee Tracking',
+      detail: 'Both knees track cleanly over the pedal spindle without excessive inward collapse or outward flare.'
+    });
+  }
+
+  return {
+    frameCount: hipTilts.length,
+    pelvicDropDeg,
+    leftValgusPct,
+    rightValgusPct,
+    findings
+  };
+}
+
+export async function analyzeRearViewFile(fileOrBlob, poseService, { fps = 10, maxSeconds = 5, onProgress } = {}) {
+  const url = URL.createObjectURL(fileOrBlob);
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'auto';
+  video.src = url;
+  try {
+    await new Promise((resolve, reject) => {
+      video.onloadedmetadata = () => resolve();
+      video.onerror = () => reject(new Error('Could not decode rear-view video file.'));
+    });
+    const duration = Math.min(maxSeconds, Math.max(0.5, video.duration || 3));
+    const totalFrames = Math.max(6, Math.min(50, Math.round(duration * fps)));
+    const vw = video.videoWidth || 640;
+    const vh = video.videoHeight || 480;
+    const scale = Math.min(1, 640 / Math.max(vw, vh));
+    const cw = Math.max(2, Math.round(vw * scale));
+    const ch = Math.max(2, Math.round(vh * scale));
+    const rawFrames = [];
+    for (let i = 0; i < totalFrames; i++) {
+      const t = (i / Math.max(1, totalFrames - 1)) * duration;
+      await seekVideo(video, t);
+      const c = document.createElement('canvas');
+      c.width = cw;
+      c.height = ch;
+      c.getContext('2d').drawImage(video, 0, 0, cw, ch);
+      rawFrames.push({ timeSec: t, image: c });
+    }
+    return await analyzeRearViewFrames(rawFrames, poseService, { fps, onProgress });
+  } finally {
+    video.src = '';
+    try { URL.revokeObjectURL(url); } catch (_) {}
+  }
 }
 
 function seekVideo(video, timeSec) {

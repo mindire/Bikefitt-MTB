@@ -17,6 +17,8 @@ console.error = (...args) => {
 };
 
 let landmarker = null;
+let currentRunningMode = 'IMAGE';
+let lastVideoTimestampMs = -1;
 
 function toPlainLandmarks(nested) {
   if (!Array.isArray(nested)) return [];
@@ -72,13 +74,15 @@ self.addEventListener('message', async (event) => {
         minPosePresenceConfidence: 0.40,
         outputSegmentationMasks: false,
       });
+      currentRunningMode = 'IMAGE';
+      lastVideoTimestampMs = -1;
 
       self.postMessage({ id, type: 'init:ok' });
       return;
     }
 
     if (type === 'detect') {
-      const { bitmap } = msg;
+      const { bitmap, timestampMs } = msg;
       try {
         if (!landmarker) {
           throw new Error('PoseLandmarker is not initialized.');
@@ -87,7 +91,23 @@ self.addEventListener('message', async (event) => {
           throw new Error('Invalid image bitmap dimensions (width and height must be > 0).');
         }
 
-        const raw = landmarker.detect(bitmap);
+        const wantVideo = Number.isFinite(timestampMs);
+        const targetMode = wantVideo ? 'VIDEO' : 'IMAGE';
+        if (currentRunningMode !== targetMode && typeof landmarker.setOptions === 'function') {
+          await landmarker.setOptions({ runningMode: targetMode });
+          currentRunningMode = targetMode;
+          if (targetMode === 'VIDEO') lastVideoTimestampMs = -1;
+        }
+
+        let raw;
+        if (currentRunningMode === 'VIDEO' && typeof landmarker.detectForVideo === 'function') {
+          const safeTs = Math.max(Math.round(timestampMs), lastVideoTimestampMs + 1);
+          lastVideoTimestampMs = safeTs;
+          raw = landmarker.detectForVideo(bitmap, safeTs);
+        } else {
+          raw = landmarker.detect(bitmap);
+        }
+
         const result = {
           landmarks: toPlainLandmarks(raw?.landmarks),
           worldLandmarks: toPlainLandmarks(raw?.worldLandmarks),

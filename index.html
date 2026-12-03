@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="VeloFit" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-180.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
-  <link rel="stylesheet" href="./css/styles.css?v=18" />
+  <link rel="stylesheet" href="./css/styles.css?v=19" />
 </head>
 <body>
   <div class="vf-shell">
@@ -189,6 +189,23 @@
                 <span><strong>High-Accuracy AI</strong> (30 MB · Wi-Fi)</span>
               </label>
               <span class="vf-card-subtitle">Auto yellow tape snap ON</span>
+            </div>
+
+            <!-- Optional 5s Rear-View Check (Pelvic Drop & Knee Tracking) -->
+            <div class="vf-timer-cta">
+              <div>
+                <strong style="font-size:0.8rem;">Optional 5s Rear-View Check</strong>
+                <div class="vf-card-subtitle">Checks lateral pelvic drop &amp; knee wobble from behind</div>
+              </div>
+              <div class="vf-row vf-wrap">
+                <button id="open-rear-timer-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">
+                  Record 5s Rear
+                </button>
+                <label class="vf-btn vf-btn--ghost vf-btn--sm vf-file-btn">
+                  <span>Upload Rear</span>
+                  <input id="rear-video-input" type="file" accept="video/*" class="vf-sr-only" />
+                </label>
+              </div>
             </div>
 
             <div id="video-progress-wrap" class="vf-stack-sm vf-hidden">
@@ -836,9 +853,28 @@
     </div>
   </div>
 
+  <!-- ==================== REAR-VIEW REPORT MODAL ==================== -->
+  <div
+    id="rear-report-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="rear-report-title"
+    aria-hidden="true"
+    class="vf-modal-backdrop vf-hidden"
+  >
+    <div class="vf-modal vf-stack-md">
+      <div class="vf-row-between">
+        <h3 id="rear-report-title" class="vf-card-title">Rear-View Alignment Report</h3>
+        <button id="close-rear-modal-btn" type="button" class="vf-btn vf-btn--ghost vf-btn--sm" aria-label="Close">✕</button>
+      </div>
+      <div id="rear-report-body" class="vf-stack-sm"></div>
+      <button id="done-rear-modal-btn" type="button" class="vf-btn vf-btn--primary vf-btn--block">Done</button>
+    </div>
+  </div>
+
   <!-- Toast Notification Region -->
   <div id="toast-region" class="vf-toast-region" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/app.js?v=18"></script>
+  <script type="module" src="./js/app.js?v=19"></script>
 </body>
 </html>

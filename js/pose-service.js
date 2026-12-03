@@ -347,7 +347,7 @@ async function createWorkerAdapter({ workerUrl, visionBundleUrl, wasmBaseUrl, mo
   return {
     mode: 'worker',
     needsBitmap: true,
-    async detect(prepared) {
+    async detect(prepared, opts = {}) {
       let bitmap = prepared.bitmap;
       if (!bitmap) {
         if (typeof globalThis.createImageBitmap !== 'function' || !prepared.canvas) {
@@ -357,7 +357,10 @@ async function createWorkerAdapter({ workerUrl, visionBundleUrl, wasmBaseUrl, mo
       } else {
         prepared.markBitmapTransferred?.();
       }
-      const reply = await callWorker({ type: 'detect', bitmap }, [bitmap]);
+      const payload = Number.isFinite(opts.timestampMs)
+        ? { type: 'detect', bitmap, timestampMs: opts.timestampMs }
+        : { type: 'detect', bitmap };
+      const reply = await callWorker(payload, [bitmap]);
       return reply.result;
     },
     async dispose() {
@@ -390,11 +393,11 @@ async function createWorkerAdapter({ workerUrl, visionBundleUrl, wasmBaseUrl, mo
 }
 
 /**
- * Production Main-Thread CPU fallback MediaPipe adapter (`useModule: false`).
+ * Production Main-Thread CPU fallback MediaPipe adapter (uses shared ES Module WASM).
  */
 async function createMainThreadAdapter({ visionBundleUrl, wasmBaseUrl, modelBytes }) {
   const { FilesetResolver, PoseLandmarker } = await import(visionBundleUrl);
-  const fileset = await FilesetResolver.forVisionTasks(wasmBaseUrl, false);
+  const fileset = await FilesetResolver.forVisionTasks(wasmBaseUrl, true);
   const landmarker = await PoseLandmarker.createFromOptions(fileset, {
     baseOptions: {
       modelAssetBuffer: modelBytes,
@@ -406,13 +409,29 @@ async function createMainThreadAdapter({ visionBundleUrl, wasmBaseUrl, modelByte
     minPosePresenceConfidence: 0.40,
     outputSegmentationMasks: false,
   });
+  let currentMode = 'IMAGE';
+  let lastTs = -1;
 
   return {
     mode: 'main-thread',
     needsBitmap: false,
-    async detect(prepared) {
+    async detect(prepared, opts = {}) {
       const input = prepared.canvas || prepared.bitmap || prepared.source;
-      const raw = landmarker.detect(input);
+      const wantVideo = Number.isFinite(opts.timestampMs);
+      const targetMode = wantVideo ? 'VIDEO' : 'IMAGE';
+      if (currentMode !== targetMode && typeof landmarker.setOptions === 'function') {
+        await landmarker.setOptions({ runningMode: targetMode });
+        currentMode = targetMode;
+        if (targetMode === 'VIDEO') lastTs = -1;
+      }
+      let raw;
+      if (currentMode === 'VIDEO' && typeof landmarker.detectForVideo === 'function') {
+        const safeTs = Math.max(Math.round(opts.timestampMs), lastTs + 1);
+        lastTs = safeTs;
+        raw = landmarker.detectForVideo(input, safeTs);
+      } else {
+        raw = landmarker.detect(input);
+      }
       return {
         landmarks: raw?.landmarks ?? [],
         worldLandmarks: raw?.worldLandmarks ?? [],
@@ -878,16 +897,22 @@ export function createPoseService(options = {}) {
         return { status: 'STALE', stale: true };
       }
 
-      // 3. Run single-photo inference with timeout
+      // 3. Run inference (IMAGE or native VIDEO tracking mode when timestampMs provided)
       setState(POSE_STATES.DETECTING, onStateChange);
-      const rawResult = await runWithTimeout(adapter.detect(prepared), detectTimeoutMs);
+      const detectArgs = Number.isFinite(detectOptions.timestampMs)
+        ? { timestampMs: detectOptions.timestampMs }
+        : {};
+      const rawResult = await runWithTimeout(adapter.detect(prepared, detectArgs), detectTimeoutMs);
 
       if (isStale()) {
         return { status: 'STALE', stale: true };
       }
 
-      // 4. Post-process into VeloFit 6-pin format
+      // 4. Post-process into VeloFit 6-pin format (+ optional raw 33-point pose for Rear-View analysis)
       const mapped = mapPoseToVeloFitLandmarks(rawResult, prepared.width, prepared.height);
+      if (detectOptions.includeRawPose) {
+        mapped.rawPose = Array.isArray(rawResult?.landmarks?.[0]) ? rawResult.landmarks[0] : null;
+      }
 
       if (checkOverridden()) {
         setState(POSE_STATES.USER_OVERRIDDEN, onStateChange, { candidateResult: mapped });
