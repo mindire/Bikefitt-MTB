@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="VeloFit" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-180.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
-  <link rel="stylesheet" href="./css/styles.css?v=15" />
+  <link rel="stylesheet" href="./css/styles.css?v=16" />
 </head>
 <body>
   <div class="vf-shell">
@@ -564,8 +564,9 @@
         <div class="vf-card vf-stack-sm">
           <div>
             <h2 class="vf-card-title">Pinpoint Your Cycling Ache or Pain</h2>
-            <p class="vf-card-subtitle">Select any of the 9 body zones to see exact bike-fit causes and adjustments.</p>
+            <p class="vf-card-subtitle">Hover or tap any red dot on the body—or tap a zone name below—to open a close-up guide.</p>
           </div>
+          <div id="pain-body-map"></div>
           <div id="pain-chips" class="vf-pain-chips" role="group" aria-label="Cycling pain zones"></div>
         </div>
 
@@ -805,9 +806,28 @@
     </div>
   </div>
 
+  <!-- ==================== PAIN CLOSE-UP POPUP MODAL ==================== -->
+  <div
+    id="pain-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="pain-modal-title"
+    aria-hidden="true"
+    class="vf-modal-backdrop vf-hidden"
+  >
+    <div class="vf-modal vf-stack-md">
+      <div class="vf-row-between">
+        <h3 id="pain-modal-title" class="vf-card-title">Pain Zone Close-Up</h3>
+        <button id="close-pain-modal-btn" type="button" class="vf-btn vf-btn--ghost vf-btn--sm" aria-label="Close">✕</button>
+      </div>
+      <div id="pain-modal-body" class="vf-stack-md"></div>
+      <button id="done-pain-modal-btn" type="button" class="vf-btn vf-btn--primary vf-btn--block">Close</button>
+    </div>
+  </div>
+
   <!-- Toast Notification Region -->
   <div id="toast-region" class="vf-toast-region" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/app.js?v=15"></script>
+  <script type="module" src="./js/app.js?v=16"></script>
 </body>
 </html>

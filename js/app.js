@@ -49,6 +49,7 @@ import {
   drawDynamicFrame
 } from './video-analyzer.js';
 import {
+  renderInteractivePainMap,
   renderPainZoneSvg,
   renderPaintersTapeSvg,
   renderPinGuideSvg
@@ -1218,14 +1219,37 @@ function renderPainChips() {
   }).join('');
 }
 
-function selectPain(painId) {
+function selectPain(painId, { openModal = false } = {}) {
   if (!PAIN_BY_ID[painId]) return;
   state.selectedPainId = painId;
   renderPainChips();
   renderPainDetail();
+  if (openModal) openPainModal(painId);
+}
+
+function openPainModal(painId) {
+  const modal = document.getElementById('pain-modal');
+  const titleEl = document.getElementById('pain-modal-title');
+  const bodyEl = document.getElementById('pain-modal-body');
+  const card = document.getElementById('pain-detail-card');
+  const p = PAIN_BY_ID[painId] || PAIN_DATABASE[0];
+  if (!modal || !bodyEl || !card) return;
+  if (titleEl) titleEl.textContent = p.title;
+  bodyEl.innerHTML = card.innerHTML;
+  modal.classList.remove('vf-hidden');
+  modal.setAttribute('aria-hidden', 'false');
+}
+
+function closePainModal() {
+  const modal = document.getElementById('pain-modal');
+  if (!modal) return;
+  modal.classList.add('vf-hidden');
+  modal.setAttribute('aria-hidden', 'true');
 }
 
 function renderPainDetail() {
+  const mapEl = document.getElementById('pain-body-map');
+  if (mapEl) mapEl.innerHTML = renderInteractivePainMap(state.selectedPainId);
   const card = document.getElementById('pain-detail-card');
   if (!card) return;
   const p = PAIN_BY_ID[state.selectedPainId] || PAIN_DATABASE[0];
@@ -1680,11 +1704,17 @@ async function boot() {
   document.getElementById('close-save-fit-btn').addEventListener('click', closeSaveFitModal);
   document.getElementById('confirm-save-fit-btn').addEventListener('click', confirmSaveFit);
 
-  // Tab 3 Pain chips
+  // Tab 3 Pain chips & Interactive Body Map
   document.getElementById('pain-chips').addEventListener('click', (e) => {
     const chip = e.target.closest('[data-pain-id]');
-    if (chip) selectPain(chip.getAttribute('data-pain-id'));
+    if (chip) selectPain(chip.getAttribute('data-pain-id'), { openModal: true });
   });
+  document.getElementById('pain-body-map')?.addEventListener('click', (e) => {
+    const dot = e.target.closest('[data-map-pain]');
+    if (dot) selectPain(dot.getAttribute('data-map-pain'), { openModal: true });
+  });
+  document.getElementById('close-pain-modal-btn')?.addEventListener('click', closePainModal);
+  document.getElementById('done-pain-modal-btn')?.addEventListener('click', closePainModal);
 
   // Responsive canvas resize & theme change
   window.addEventListener('resize', () => {

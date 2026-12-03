@@ -2115,3 +2115,63 @@ body {
   margin: 0 !important;
   border-radius: 16px;
 }
+
+/* Interactive Full-Body Pain Map Hotspots & Hover Tooltips */
+.vf-pain-map-wrap {
+  position: relative;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  background: #0f1412;
+}
+.vf-map-hotspot {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2;
+}
+.vf-map-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.9);
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.28);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.vf-map-hotspot:hover .vf-map-dot,
+.vf-map-hotspot:focus-visible .vf-map-dot,
+.vf-map-hotspot.active .vf-map-dot {
+  transform: scale(1.25);
+  box-shadow: 0 0 0 7px rgba(239, 68, 68, 0.42);
+}
+.vf-map-tooltip {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(15, 20, 18, 0.92);
+  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+.vf-map-hotspot:hover .vf-map-tooltip,
+.vf-map-hotspot:focus-visible .vf-map-tooltip,
+.vf-map-hotspot.active .vf-map-tooltip {
+  opacity: 1;
+}
