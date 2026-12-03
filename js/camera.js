@@ -1,13 +1,94 @@
 /**
- * VeloFit v2.0 — Self-Timer Camera Modal Controller
+ * VeloFit v4.1 — Self-Timer Camera Modal Controller
  *
  * Features:
- * - Front / rear camera flip (facingMode: 'environment' <-> 'user')
- * - 5s / 10s / 15s countdown timer + Cancel
- * - Synthesized Web Audio countdown beeps + mute toggle
- * - Horizon level & bike silhouette framing overlay + BDC crank reminder
- * - readyState >= 2 frame capture guard & strict MediaStreamTrack cleanup
+ * - Smart Primary 1x Main Lens auto-selection via enumerateDevices() + deviceId
+ *   (avoids Android Chrome accidentally opening the 0.5x ultra-wide / macro sensor)
+ * - Manual physical Lens Switcher (Lens 1/N) + remembered per-side lens preference
+ * - Live hardware Zoom slider & 1x reset when supported by active camera track
+ * - Exact aspect-matched video frame box (zero cropping, zero stretched overlays)
+ * - Gimbal-lock-free gravity horizon leveler (devicemotion, Android & iOS safe)
+ * - Dedicated Side-View & Rear-View alignment guides
+ * - 5s / 10s / 15s self-timer with Web Audio beeps + 10 fps direct canvas capture
  */
+
+const LENS_PREF_KEY = 'velofit_cam_lens_v1';
+
+function loadSavedLensPrefs() {
+  try {
+    return JSON.parse(localStorage.getItem(LENS_PREF_KEY) || '{}') || {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveLensPref(facing, deviceId) {
+  try {
+    const cur = loadSavedLensPrefs();
+    if (deviceId) cur[facing] = deviceId;
+    else delete cur[facing];
+    localStorage.setItem(LENS_PREF_KEY, JSON.stringify(cur));
+  } catch (_) {}
+}
+
+/**
+ * Score a camera device label to identify the true primary 1x main lens
+ * over auxiliary 0.5x ultra-wide, macro, telephoto, or depth sensors.
+ */
+export function scoreCameraLabel(label, wantFacing = 'environment') {
+  const raw = String(label || '').trim();
+  const l = raw.toLowerCase();
+  let score = 0;
+
+  // Android Camera2 HAL spec: camera2 0 is primary rear 1x; camera2 1 is primary front
+  const cam2Match = l.match(/\bcamera2?\s+(\d+)\b/);
+  if (cam2Match) {
+    const idx = Number(cam2Match[1]);
+    if (wantFacing === 'environment' && idx === 0) score += 200;
+    else if (wantFacing === 'user' && idx === 1) score += 200;
+    else score -= idx * 8;
+  }
+
+  // Strongly penalize ultra-wide (0.5x), macro, depth, IR, and telephoto sensors
+  if (/ultra|0[.,]5|fisheye|macro|depth|tof|mono|infrared|\bir\b/.test(l)) score -= 320;
+  if (/tele|periscope|zoom/.test(l)) score -= 180;
+  if (/dual|triple|quad|logical|multi/.test(l)) score -= 60;
+
+  // Reward explicit primary/main labels (e.g. iOS "Back Camera")
+  if (/^back camera$/i.test(raw) || /^front camera$/i.test(raw)) score += 160;
+  if (/\bmain\b|\bprimary\b|\bstandard\b|\b1x\b/.test(l)) score += 120;
+  if (/\bwide\b/.test(l) && !/ultra/.test(l)) score += 40;
+
+  return score;
+}
+
+function deviceMatchesFacing(dev, wantFacing) {
+  try {
+    if (typeof dev.getCapabilities === 'function') {
+      const caps = dev.getCapabilities();
+      if (Array.isArray(caps?.facingMode) && caps.facingMode.length > 0) {
+        return caps.facingMode.includes(wantFacing);
+      }
+    }
+  } catch (_) {}
+  const l = String(dev.label || '').toLowerCase();
+  if (!l) return true;
+  if (wantFacing === 'environment') {
+    if (/\bfront\b|\buser\b|selfie|facetime/.test(l)) return false;
+    return /\bback\b|\brear\b|environment|world/.test(l) || !/\bfront\b/.test(l);
+  }
+  if (/\bback\b|\brear\b|environment|world/.test(l)) return false;
+  return /\bfront\b|\buser\b|selfie|facetime/.test(l);
+}
+
+function shortLensLabel(dev, index, total) {
+  const l = String(dev?.label || '').toLowerCase();
+  if (/ultra|0[.,]5/.test(l)) return `Ultra-Wide (${index + 1}/${total})`;
+  if (/tele|periscope/.test(l)) return `Tele (${index + 1}/${total})`;
+  if (/macro/.test(l)) return `Macro (${index + 1}/${total})`;
+  if (index === 0) return total > 1 ? `Main 1× (1/${total})` : '1× Main';
+  return `Lens ${index + 1}/${total}`;
+}
 
 export function createCameraController(elements, callbacks = {}) {
   const {
@@ -22,15 +103,24 @@ export function createCameraController(elements, callbacks = {}) {
     timerBtns
   } = elements;
 
+  const getEl = (id) => document.getElementById(id);
+
   let stream = null;
   let facingMode = 'environment';
   let timerSec = 5;
   let beepsEnabled = true;
   let countdownId = null;
   let audioCtx = null;
-  let mode = 'photo'; // 'photo' | 'video'
+  let mode = 'photo'; // 'photo' | 'video' | 'rear'
   let mediaRecorder = null;
   let recordStopTimeout = null;
+
+  let facingDevices = [];
+  let activeDeviceIndex = 0;
+  let activeDeviceId = null;
+  let activeZoomCaps = null;
+  let smoothedTilt = null;
+  let streamGen = 0;
 
   function playBeep(freq = 880, durationMs = 110) {
     if (!beepsEnabled) return;
@@ -52,9 +142,7 @@ export function createCameraController(elements, callbacks = {}) {
           osc.stop();
         } catch (_) {}
       }, durationMs);
-    } catch (_) {
-      // Audio is non-critical
-    }
+    } catch (_) {}
   }
 
   function stopTracks() {
@@ -73,6 +161,12 @@ export function createCameraController(elements, callbacks = {}) {
     }
   }
 
+  function getStartButtonLabel() {
+    if (mode === 'video') return `Start ${timerSec}s → Record 6s`;
+    if (mode === 'rear') return `Start ${timerSec}s → Record 5s`;
+    return `Start ${timerSec}s Timer`;
+  }
+
   function cancelCountdown() {
     if (countdownId !== null) {
       clearInterval(countdownId);
@@ -83,7 +177,9 @@ export function createCameraController(elements, callbacks = {}) {
       recordStopTimeout = null;
     }
     if (mediaRecorder && mediaRecorder.state === 'recording') {
-      try { mediaRecorder.stop(); } catch (_) {}
+      try {
+        mediaRecorder.stop();
+      } catch (_) {}
     }
     mediaRecorder = null;
     if (countdownEl) {
@@ -91,7 +187,7 @@ export function createCameraController(elements, callbacks = {}) {
       countdownEl.textContent = '';
     }
     if (startBtn) {
-      startBtn.textContent = mode === 'video' ? `Start ${timerSec}s → Record 6s` : `Start ${timerSec}s Timer`;
+      startBtn.textContent = getStartButtonLabel();
       startBtn.dataset.counting = 'false';
     }
   }
@@ -104,7 +200,7 @@ export function createCameraController(elements, callbacks = {}) {
       btn.classList.toggle('active', active);
     }
     if (startBtn && startBtn.dataset.counting !== 'true') {
-      startBtn.textContent = mode === 'video' ? `Start ${timerSec}s → Record 6s` : `Start ${timerSec}s Timer`;
+      startBtn.textContent = getStartButtonLabel();
     }
   }
 
@@ -114,7 +210,182 @@ export function createCameraController(elements, callbacks = {}) {
     beepBtn.textContent = beepsEnabled ? 'Sound: On' : 'Sound: Muted';
   }
 
-  async function startStream() {
+  function updateOverlayHint() {
+    const hintEl = getEl('camera-overlay-hint');
+    if (!hintEl) return;
+    const isPortraitFeed = video && video.videoHeight > video.videoWidth;
+    if (mode === 'rear') {
+      hintEl.textContent = 'Center seatpost on green line · Pedal smoothly for 5s';
+    } else if (mode === 'video') {
+      hintEl.textContent = isPortraitFeed
+        ? 'Tip: Rotate phone sideways (landscape) · Align wheels on dashed line'
+        : 'Align wheels on dashed line · Pedal smoothly for 6s after beep';
+    } else {
+      hintEl.textContent = isPortraitFeed
+        ? 'Tip: Rotate phone sideways (landscape) · Crank at 6 o’clock (BDC)'
+        : "Align wheels on dashed line · Camera-side crank at 6 o'clock (BDC)";
+    }
+  }
+
+  /**
+   * Size #camera-frame to the exact intrinsic aspect ratio of the live video stream
+   * so the video, horizon line, and wheel/plumb guides align 1:1 with zero stretch or crop.
+   */
+  function syncFrameBox() {
+    const stageEl = getEl('camera-stage');
+    const frameEl = getEl('camera-frame');
+    if (!stageEl || !frameEl || !video) return;
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    if (!vw || !vh) return;
+
+    const stageW = stageEl.clientWidth || 320;
+    const isLandscapeViewport = window.innerWidth > window.innerHeight;
+    const maxH = Math.max(180, Math.round(window.innerHeight * (isLandscapeViewport ? 0.52 : 0.56)));
+    const aspect = vw / vh;
+
+    let fitW = stageW;
+    let fitH = fitW / aspect;
+    if (fitH > maxH) {
+      fitH = maxH;
+      fitW = fitH * aspect;
+    }
+    frameEl.style.width = `${Math.round(fitW)}px`;
+    frameEl.style.height = `${Math.round(fitH)}px`;
+    updateOverlayHint();
+    updateLensUi();
+  }
+
+  function updateLensUi() {
+    const lensBtn = getEl('camera-lens-btn');
+    const lensBadge = getEl('camera-lens-badge');
+    const total = facingDevices.length;
+    const curDev = facingDevices[activeDeviceIndex] || null;
+
+    if (lensBtn) {
+      if (total > 1) {
+        lensBtn.classList.remove('vf-hidden');
+        lensBtn.textContent = `Lens ${activeDeviceIndex + 1}/${total} ↻`;
+      } else {
+        lensBtn.classList.add('vf-hidden');
+      }
+    }
+
+    if (lensBadge) {
+      const track = stream?.getVideoTracks?.()[0];
+      const settings = track?.getSettings?.() || {};
+      const zoomStr = typeof settings.zoom === 'number' ? ` · ${settings.zoom.toFixed(1)}×` : '';
+      const resStr = video?.videoWidth && video?.videoHeight ? ` · ${video.videoWidth}×${video.videoHeight}` : '';
+      const name = curDev ? shortLensLabel(curDev, activeDeviceIndex, total) : '1× Main';
+      lensBadge.textContent = `${name}${zoomStr || resStr}`;
+    }
+  }
+
+  function setupZoomControls(track) {
+    const zoomRow = getEl('camera-zoom-row');
+    const zoomRange = getEl('camera-zoom-range');
+    const zoomValue = getEl('camera-zoom-value');
+    const zoom1xBtn = getEl('camera-zoom-1x');
+    activeZoomCaps = null;
+
+    if (!zoomRow || !zoomRange || !track || typeof track.getCapabilities !== 'function') {
+      if (zoomRow) zoomRow.classList.add('vf-hidden');
+      return;
+    }
+
+    try {
+      const caps = track.getCapabilities();
+      if (caps && caps.zoom && typeof caps.zoom.min === 'number' && caps.zoom.max > caps.zoom.min) {
+        activeZoomCaps = caps.zoom;
+        const settings = track.getSettings?.() || {};
+        const minZ = caps.zoom.min;
+        const maxZ = Math.min(caps.zoom.max, 4);
+        const stepZ = caps.zoom.step || 0.1;
+        let curZ = typeof settings.zoom === 'number' ? settings.zoom : minZ;
+
+        // If logical multi-camera opened below 1.0x (0.5x ultra-wide), bump immediately to 1.0x
+        if (minZ < 1 && caps.zoom.max >= 1 && curZ < 0.99) {
+          curZ = 1;
+          track.applyConstraints({ advanced: [{ zoom: 1 }] }).catch(() => {});
+        }
+
+        zoomRange.min = String(minZ);
+        zoomRange.max = String(maxZ);
+        zoomRange.step = String(stepZ);
+        zoomRange.value = String(Math.min(maxZ, Math.max(minZ, curZ)));
+        if (zoomValue) zoomValue.textContent = `${Number(zoomRange.value).toFixed(1)}×`;
+        if (zoom1xBtn) {
+          zoom1xBtn.classList.toggle('vf-hidden', !(minZ <= 1 && maxZ >= 1));
+        }
+        zoomRow.classList.remove('vf-hidden');
+        return;
+      }
+    } catch (_) {}
+
+    zoomRow.classList.add('vf-hidden');
+  }
+
+  async function applyZoomValue(val) {
+    const track = stream?.getVideoTracks?.()[0];
+    if (!track || !activeZoomCaps) return;
+    const clamped = Math.max(activeZoomCaps.min, Math.min(activeZoomCaps.max, Number(val)));
+    try {
+      await track.applyConstraints({ advanced: [{ zoom: clamped }] });
+      const zoomRange = getEl('camera-zoom-range');
+      const zoomValue = getEl('camera-zoom-value');
+      if (zoomRange) zoomRange.value = String(clamped);
+      if (zoomValue) zoomValue.textContent = `${clamped.toFixed(1)}×`;
+      updateLensUi();
+    } catch (_) {}
+  }
+
+  async function openRawStream(targetDeviceId = null) {
+    // Do NOT force swapped portrait width/height (720x1280) — let the sensor deliver its
+    // native uncropped aspect ratio and orientation without triggering auxiliary sensor fallback.
+    const videoConstraints = targetDeviceId
+      ? {
+          deviceId: { exact: targetDeviceId },
+          width: { ideal: 1280 }
+        }
+      : {
+          facingMode: { ideal: facingMode },
+          width: { ideal: 1280 }
+        };
+
+    try {
+      return await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+    } catch (err) {
+      if (targetDeviceId) {
+        // Saved deviceId may have been invalidated — fall back cleanly to facingMode
+        return navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 } },
+          audio: false
+        });
+      }
+      throw err;
+    }
+  }
+
+  async function enumerateFacingLenses() {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') {
+      return [];
+    }
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      const videoInputs = all.filter((d) => d.kind === 'videoinput' && d.deviceId);
+      if (videoInputs.length === 0) return [];
+      const matched = videoInputs.filter((d) => deviceMatchesFacing(d, facingMode));
+      const pool = matched.length > 0 ? matched : videoInputs;
+      return pool
+        .slice()
+        .sort((a, b) => scoreCameraLabel(b.label, facingMode) - scoreCameraLabel(a.label, facingMode));
+    } catch (_) {
+      return [];
+    }
+  }
+
+  async function startStream(explicitDeviceId = null) {
+    const myGen = ++streamGen;
     stopTracks();
     if (errorEl) {
       errorEl.classList.add('vf-hidden');
@@ -128,36 +399,73 @@ export function createCameraController(elements, callbacks = {}) {
           'Live camera is not available in this browser context. Use "Upload / Record" instead.'
         );
       }
-      const isPortrait = window.innerHeight > window.innerWidth;
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: facingMode },
-          width: { ideal: isPortrait ? 720 : 1280 },
-          height: { ideal: isPortrait ? 1280 : 720 }
-        },
-        audio: false
-      });
 
-      // Reset digital zoom to 1.0x if the phone supports zoom control (prevents 0.5x/2x surprise zoom)
-      try {
-        const track = stream.getVideoTracks()[0];
-        if (track && typeof track.getCapabilities === 'function') {
-          const caps = track.getCapabilities();
-          if (caps && caps.zoom && caps.zoom.min <= 1 && caps.zoom.max >= 1) {
-            await track.applyConstraints({ advanced: [{ zoom: 1 }] });
+      const savedPrefs = loadSavedLensPrefs();
+      const requestedId = explicitDeviceId || savedPrefs[facingMode] || null;
+
+      let candidateStream = await openRawStream(requestedId);
+      if (myGen !== streamGen) {
+        candidateStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      // Now that camera permission is granted, enumerate all physical lenses on this facing side
+      facingDevices = await enumerateFacingLenses();
+      if (myGen !== streamGen) {
+        candidateStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      let activeTrack = candidateStream.getVideoTracks()[0];
+      let currentId = activeTrack?.getSettings?.()?.deviceId || null;
+
+      // If no user-saved lens was requested and Chrome picked an auxiliary/ultra-wide camera
+      // instead of our top-ranked Main 1x lens (e.g. camera2 0), automatically switch to Main 1x!
+      if (!requestedId && facingDevices.length > 1) {
+        const best = facingDevices[0];
+        if (best && best.deviceId && best.deviceId !== currentId) {
+          try {
+            candidateStream.getTracks().forEach((t) => t.stop());
+            const mainStream = await openRawStream(best.deviceId);
+            if (myGen !== streamGen) {
+              mainStream.getTracks().forEach((t) => t.stop());
+              return;
+            }
+            candidateStream = mainStream;
+            activeTrack = candidateStream.getVideoTracks()[0];
+            currentId = activeTrack?.getSettings?.()?.deviceId || best.deviceId;
+          } catch (_) {
+            // If switching to best failed, re-open default stream
+            candidateStream = await openRawStream(null);
+            activeTrack = candidateStream.getVideoTracks()[0];
+            currentId = activeTrack?.getSettings?.()?.deviceId || null;
           }
         }
-      } catch (_) {}
+      }
+
+      stream = candidateStream;
+      activeDeviceId = currentId;
+      activeDeviceIndex = Math.max(
+        0,
+        facingDevices.findIndex((d) => d.deviceId === activeDeviceId)
+      );
+
+      setupZoomControls(activeTrack);
 
       video.srcObject = stream;
       try {
         await video.play();
       } catch (_) {}
+
+      syncFrameBox();
+      updateLensUi();
+
       if (startBtn) startBtn.disabled = false;
       if (flipBtn) {
         flipBtn.textContent = facingMode === 'environment' ? 'Rear Cam ↻' : 'Front Cam ↻';
       }
     } catch (err) {
+      if (myGen !== streamGen) return;
       if (errorEl) {
         errorEl.textContent =
           err && err.message
@@ -324,24 +632,63 @@ export function createCameraController(elements, callbacks = {}) {
     }, 1000);
   }
 
-  function handleOrientation(e) {
-    const line = document.getElementById('camera-level-line');
-    const badge = document.getElementById('camera-level-badge');
-    if (!line || !badge) return;
-    const tilt = typeof e.gamma === 'number' ? Math.round(e.gamma * 10) / 10 : null;
-    if (tilt === null) return;
-    const isLevel = Math.abs(tilt) <= 2.5;
-    line.setAttribute('stroke', isLevel ? '#2fb373' : '#f59e0b');
-    badge.textContent = isLevel ? `LEVEL (${tilt.toFixed(0)}°)` : `TILT ${tilt.toFixed(0)}°`;
-    badge.setAttribute('fill', isLevel ? '#4ade80' : '#fbbf24');
+  /**
+   * Gravity-based horizon roll angle (devicemotion) — zero gimbal lock in portrait
+   * AND landscape, normalized across Android (+g) and iOS (-g) sign conventions.
+   */
+  function handleMotion(e) {
+    const g = e?.accelerationIncludingGravity;
+    if (!g || typeof g.x !== 'number' || typeof g.y !== 'number') return;
+
+    const angle = ((screen?.orientation?.angle ?? window.orientation ?? 0) % 360 + 360) % 360;
+    let sx = g.x;
+    let sy = g.y;
+    if (angle === 90) {
+      sx = -g.y;
+      sy = g.x;
+    } else if (angle === 270) {
+      sx = g.y;
+      sy = -g.x;
+    } else if (angle === 180) {
+      sx = -g.x;
+      sy = -g.y;
+    }
+
+    // Ignore when phone is lying flat horizontally (gravity is almost entirely along Z)
+    if (Math.hypot(sx, sy) < 2.5) return;
+
+    const sign = sy < 0 ? -1 : 1;
+    const rawTilt = Math.atan2(sx * sign, sy * sign) * (180 / Math.PI);
+    smoothedTilt = smoothedTilt === null ? rawTilt : smoothedTilt * 0.75 + rawTilt * 0.25;
+
+    const line = getEl('camera-level-line');
+    const badge = getEl('camera-level-badge');
+    const isLevel = Math.abs(smoothedTilt) <= 2.5;
+    const clampedRot = Math.max(-25, Math.min(25, smoothedTilt));
+
+    if (line) {
+      line.style.transform = `rotate(${(-clampedRot).toFixed(1)}deg)`;
+      line.style.backgroundColor = isLevel ? '#2fb373' : '#f59e0b';
+    }
+    if (badge) {
+      const deg = Math.round(smoothedTilt);
+      badge.textContent = isLevel ? `LEVEL ${deg}°` : `TILT ${deg > 0 ? '+' : ''}${deg}°`;
+      badge.classList.toggle('vf-camera-pill--warn', !isLevel);
+    }
+  }
+
+  function handleResize() {
+    syncFrameBox();
   }
 
   function open(initialTimerSec, openMode = 'photo') {
     mode = openMode === 'video' ? 'video' : openMode === 'rear' ? 'rear' : 'photo';
+    smoothedTilt = null;
+
     if (initialTimerSec && [5, 10, 15].includes(initialTimerSec)) {
       timerSec = initialTimerSec;
     }
-    const titleEl = document.getElementById('camera-modal-title');
+    const titleEl = getEl('camera-modal-title');
     if (titleEl) {
       titleEl.textContent =
         mode === 'rear'
@@ -350,34 +697,57 @@ export function createCameraController(elements, callbacks = {}) {
             ? 'Self-Timer Video Recorder (6s Clip)'
             : 'Self-Timer Side-Profile Camera';
     }
-    const overlayText = document.getElementById('camera-overlay-hint');
-    if (overlayText) {
-      overlayText.textContent =
-        mode === 'rear'
-          ? 'Center camera directly behind saddle · Pedal smoothly for 5s'
-          : mode === 'video'
-            ? 'Align wheels level · Pedal smoothly for 6s after beep'
-            : "Align wheels level · Camera-side crank at 6 o'clock (BDC)";
+
+    const guideSide = getEl('camera-guide-side');
+    const guideRear = getEl('camera-guide-rear');
+    if (guideSide) guideSide.classList.toggle('vf-hidden', mode === 'rear');
+    if (guideRear) guideRear.classList.toggle('vf-hidden', mode !== 'rear');
+
+    const levelLine = getEl('camera-level-line');
+    if (levelLine) {
+      levelLine.style.transform = 'rotate(0deg)';
+      levelLine.style.backgroundColor = '#2fb373';
     }
+    const levelBadge = getEl('camera-level-badge');
+    if (levelBadge) {
+      levelBadge.textContent = 'HOLD LEVEL';
+      levelBadge.classList.remove('vf-camera-pill--warn');
+    }
+
+    updateOverlayHint();
     cancelCountdown();
     updateTimerButtons();
     updateBeepButton();
     modal.classList.remove('vf-hidden');
     modal.setAttribute('aria-hidden', 'false');
+
     try {
-      window.addEventListener('deviceorientation', handleOrientation);
+      window.addEventListener('devicemotion', handleMotion);
+      window.addEventListener('resize', handleResize);
+      window.addEventListener('orientationchange', handleResize);
     } catch (_) {}
+
     startStream();
   }
 
   function close() {
+    streamGen++;
     try {
-      window.removeEventListener('deviceorientation', handleOrientation);
+      window.removeEventListener('devicemotion', handleMotion);
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
     } catch (_) {}
     cancelCountdown();
     stopTracks();
     modal.classList.add('vf-hidden');
     modal.setAttribute('aria-hidden', 'true');
+  }
+
+  // Keep frame box locked to exact video dimensions whenever metadata or orientation changes
+  if (video) {
+    video.addEventListener('loadedmetadata', syncFrameBox);
+    video.addEventListener('playing', syncFrameBox);
+    video.addEventListener('resize', syncFrameBox);
   }
 
   // Bind controls
@@ -388,6 +758,30 @@ export function createCameraController(elements, callbacks = {}) {
       startStream();
     });
   }
+
+  const lensBtn = getEl('camera-lens-btn');
+  if (lensBtn) {
+    lensBtn.addEventListener('click', () => {
+      if (facingDevices.length < 2) return;
+      cancelCountdown();
+      const nextIdx = (activeDeviceIndex + 1) % facingDevices.length;
+      const nextDev = facingDevices[nextIdx];
+      if (nextDev && nextDev.deviceId) {
+        saveLensPref(facingMode, nextDev.deviceId);
+        startStream(nextDev.deviceId);
+      }
+    });
+  }
+
+  const zoomRange = getEl('camera-zoom-range');
+  if (zoomRange) {
+    zoomRange.addEventListener('input', () => applyZoomValue(zoomRange.value));
+  }
+  const zoom1xBtn = getEl('camera-zoom-1x');
+  if (zoom1xBtn) {
+    zoom1xBtn.addEventListener('click', () => applyZoomValue(1));
+  }
+
   if (beepBtn) {
     beepBtn.addEventListener('click', () => {
       beepsEnabled = !beepsEnabled;

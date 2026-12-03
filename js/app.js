@@ -39,7 +39,7 @@ import { createDemoRider, getDefaultLandmarks } from './demo-generator.js';
 import { POSE_STATES, createPoseService } from './pose-service.js';
 import { compressPhotoForStorage, storage } from './storage.js';
 import { createCanvasEditor, loadNormalizedImage } from './canvas-editor.js';
-import { createCameraController } from './camera.js';
+import { createCameraController } from './camera.js?v=20';
 import { createHistoryController } from './history-ui.js';
 import {
   analyzeCapturedFrames,

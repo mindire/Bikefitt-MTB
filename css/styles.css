@@ -503,19 +503,75 @@ body {
   background: var(--color-surface); border: 1px solid var(--color-border);
   border-radius: 18px; padding: 1.1rem; box-shadow: 0 24px 48px rgba(0, 0, 0, 0.35);
 }
+.vf-camera-modal {
+  max-width: 560px;
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  .vf-camera-modal {
+    max-width: 680px;
+    max-height: 94dvh;
+    padding: 0.75rem 0.9rem;
+  }
+}
 .vf-camera-stage {
   position: relative; border-radius: 12px; overflow: hidden;
-  background: #000; width: 100%; max-height: 62dvh;
+  background: #080b09; width: 100%; min-height: 220px;
   display: flex; align-items: center; justify-content: center;
 }
+.vf-camera-frame {
+  position: relative; width: 100%; height: 260px; max-width: 100%;
+  display: flex; align-items: center; justify-content: center;
+  overflow: hidden; background: #000;
+}
 .vf-camera-video {
-  width: 100%; height: auto; max-height: 62dvh;
+  width: 100%; height: 100%;
   object-fit: contain; display: block;
 }
-.vf-camera-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.vf-camera-overlay {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  pointer-events: none;
+}
+.vf-camera-level-wrap {
+  position: absolute; inset: 0; pointer-events: none;
+  display: flex; align-items: center; justify-content: center;
+}
+.vf-camera-level-ref {
+  position: absolute; left: 10%; right: 10%; height: 1px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.25);
+}
+.vf-camera-level-line {
+  width: 72%; height: 2px; border-radius: 999px;
+  background: #2fb373; box-shadow: 0 0 6px rgba(0, 0, 0, 0.7);
+  transition: transform 0.08s linear, background-color 0.15s ease;
+}
+.vf-camera-hud-top {
+  position: absolute; top: 8px; left: 8px; right: 8px;
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  pointer-events: none; z-index: 3;
+}
+.vf-camera-pill {
+  padding: 3px 8px; border-radius: 999px;
+  background: rgba(10, 14, 12, 0.72); color: #4ade80;
+  font-size: 0.7rem; font-weight: 700; font-family: var(--font-mono);
+  letter-spacing: 0.02em; backdrop-filter: blur(4px);
+}
+.vf-camera-pill--warn { color: #fbbf24; }
+.vf-camera-pill--muted { color: rgba(255, 255, 255, 0.88); }
+.vf-camera-hint {
+  position: absolute; bottom: 8px; left: 8px; right: 8px;
+  text-align: center; pointer-events: none; z-index: 3;
+  padding: 4px 10px; border-radius: 8px;
+  background: rgba(10, 14, 12, 0.68); color: rgba(255, 255, 255, 0.92);
+  font-size: 0.72rem; font-weight: 600; line-height: 1.3;
+}
 .vf-camera-countdown {
-  position: absolute; inset: 0; display: grid; place-items: center;
+  position: absolute; inset: 0; display: grid; place-items: center; z-index: 4;
   background: rgba(0, 0, 0, 0.38); color: #ffffff; font-size: 3.6rem; font-weight: 800; font-family: var(--font-mono);
+}
+.vf-camera-zoom-row {
+  display: flex; align-items: center; gap: 0.5rem;
+  padding: 0.35rem 0.6rem; border-radius: 10px;
+  background: var(--color-surface-subtle); border: 1px solid var(--color-border);
 }
 .vf-camera-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.55rem; }
 .vf-timer-pills { display: inline-flex; gap: 4px; }

@@ -6,13 +6,13 @@
   <title>VeloFit — Photo Bike Fitter (Road &amp; MTB)</title>
   <meta name="description" content="Evidence-based on-device AI photo bike fitting for Road and Mountain bikes with Metric/Imperial adjustments, pain prevention, and Before/After fit history." />
   <link rel="manifest" href="./manifest.json" />
-  <meta name="theme-color" content="#0284c7" />
+  <meta name="theme-color" content="#1b5e3c" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="VeloFit" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-180.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
-  <link rel="stylesheet" href="./css/styles.css?v=19" />
+  <link rel="stylesheet" href="./css/styles.css?v=20" />
 </head>
 <body>
   <div class="vf-shell">
@@ -737,27 +737,58 @@
         </button>
       </div>
 
-      <div class="vf-camera-stage">
-        <video id="camera-video" class="vf-camera-video" autoplay playsinline muted></video>
-        <!-- Framing & Live Horizon Level Overlay -->
-        <svg class="vf-camera-overlay" viewBox="0 0 400 300" preserveAspectRatio="none" aria-hidden="true">
-          <line id="camera-level-line" x1="0" y1="150" x2="400" y2="150" stroke="#2fb373" stroke-width="1.8" stroke-dasharray="8 6" />
-          <text id="camera-level-badge" x="200" y="20" fill="#4ade80" font-size="11" font-weight="700" text-anchor="middle" font-family="ui-monospace,monospace">HOLD PHONE LEVEL</text>
-          <circle cx="115" cy="210" r="46" fill="none" stroke="rgba(255,255,255,0.35)" stroke-width="2" stroke-dasharray="6 4" />
-          <circle cx="285" cy="210" r="46" fill="none" stroke="rgba(255,255,255,0.35)" stroke-width="2" stroke-dasharray="6 4" />
-          <line x1="200" y1="210" x2="200" y2="255" stroke="rgba(47,179,115,0.85)" stroke-width="2.5" />
-          <text id="camera-overlay-hint" x="200" y="285" fill="rgba(255,255,255,0.85)" font-size="11" text-anchor="middle" font-family="system-ui,sans-serif">
-            Align wheels level · Camera-side crank at 6 o'clock (BDC)
-          </text>
-        </svg>
-        <div id="camera-countdown" class="vf-camera-countdown vf-hidden"></div>
-        <div id="camera-error" class="vf-clinical-note vf-hidden" style="position:absolute;inset:1rem;background:rgba(15,23,42,0.92);color:#f8fafc;text-align:center;"></div>
+      <div id="camera-stage" class="vf-camera-stage">
+        <div id="camera-frame" class="vf-camera-frame">
+          <video id="camera-video" class="vf-camera-video" autoplay playsinline muted></video>
+          <!-- Live Rotating Gravity Horizon Level -->
+          <div class="vf-camera-level-wrap" aria-hidden="true">
+            <div class="vf-camera-level-ref"></div>
+            <div id="camera-level-line" class="vf-camera-level-line"></div>
+          </div>
+          <!-- Aspect-Preserving Side-View Framing Guide (True Circular Wheels, Never Stretched) -->
+          <svg id="camera-guide-side" class="vf-camera-overlay" viewBox="0 0 400 260" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+            <line x1="36" y1="226" x2="364" y2="226" stroke="rgba(255,255,255,0.45)" stroke-width="1.5" stroke-dasharray="6 5" />
+            <circle cx="114" cy="180" r="46" fill="none" stroke="rgba(255,255,255,0.45)" stroke-width="2" stroke-dasharray="6 4" />
+            <circle cx="286" cy="180" r="46" fill="none" stroke="rgba(255,255,255,0.45)" stroke-width="2" stroke-dasharray="6 4" />
+            <circle cx="114" cy="180" r="3" fill="rgba(255,255,255,0.75)" />
+            <circle cx="286" cy="180" r="3" fill="rgba(255,255,255,0.75)" />
+            <line x1="114" y1="180" x2="286" y2="180" stroke="rgba(255,255,255,0.28)" stroke-width="1.2" stroke-dasharray="4 4" />
+            <circle cx="200" cy="182" r="4" fill="rgba(47,179,115,0.9)" />
+            <line x1="200" y1="182" x2="200" y2="224" stroke="rgba(47,179,115,0.9)" stroke-width="2.5" stroke-linecap="round" />
+          </svg>
+          <!-- Aspect-Preserving Rear-View Framing Guide -->
+          <svg id="camera-guide-rear" class="vf-camera-overlay vf-hidden" viewBox="0 0 300 400" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+            <line x1="150" y1="28" x2="150" y2="372" stroke="rgba(47,179,115,0.85)" stroke-width="2" stroke-dasharray="7 5" />
+            <line x1="78" y1="156" x2="222" y2="156" stroke="rgba(255,255,255,0.68)" stroke-width="1.8" stroke-dasharray="5 4" />
+            <line x1="112" y1="156" x2="112" y2="330" stroke="rgba(255,255,255,0.38)" stroke-width="1.5" stroke-dasharray="4 4" />
+            <line x1="188" y1="156" x2="188" y2="330" stroke="rgba(255,255,255,0.38)" stroke-width="1.5" stroke-dasharray="4 4" />
+          </svg>
+          <div id="camera-countdown" class="vf-camera-countdown vf-hidden"></div>
+        </div>
+        <div class="vf-camera-hud-top" aria-hidden="true">
+          <span id="camera-level-badge" class="vf-camera-pill">HOLD LEVEL</span>
+          <span id="camera-lens-badge" class="vf-camera-pill vf-camera-pill--muted">1× Main</span>
+        </div>
+        <div id="camera-overlay-hint" class="vf-camera-hint">
+          Align wheels level · Camera-side crank at 6 o'clock (BDC)
+        </div>
+        <div id="camera-error" class="vf-clinical-note vf-hidden" style="position:absolute;inset:1rem;background:rgba(15,23,42,0.92);color:#f8fafc;text-align:center;z-index:5;"></div>
+      </div>
+
+      <!-- Optional Hardware Zoom Row (shown automatically when camera exposes zoom control) -->
+      <div id="camera-zoom-row" class="vf-camera-zoom-row vf-hidden">
+        <button id="camera-zoom-1x" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" style="min-height:30px;padding:0.2rem 0.55rem;">1×</button>
+        <input id="camera-zoom-range" type="range" min="1" max="3" step="0.1" value="1" class="vf-range" aria-label="Camera lens zoom" />
+        <span id="camera-zoom-value" class="vf-mono vf-tabular" style="font-size:0.76rem;min-width:36px;text-align:right;">1.0×</span>
       </div>
 
       <div class="vf-camera-controls">
         <div class="vf-row vf-wrap">
           <button id="camera-flip-btn" data-testid="camera-flip-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">
             Rear Cam ↻
+          </button>
+          <button id="camera-lens-btn" data-testid="camera-lens-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm vf-hidden" title="Switch between physical rear lenses (Main 1× vs Ultra-Wide)">
+            Lens 1/1 ↻
           </button>
           <button id="camera-beep-toggle" data-testid="camera-beep-toggle" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" aria-pressed="true">
             Sound: On
@@ -875,6 +906,6 @@
   <!-- Toast Notification Region -->
   <div id="toast-region" class="vf-toast-region" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/app.js?v=19"></script>
+  <script type="module" src="./js/app.js?v=20"></script>
 </body>
 </html>
