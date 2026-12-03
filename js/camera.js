@@ -128,14 +128,27 @@ export function createCameraController(elements, callbacks = {}) {
           'Live camera is not available in this browser context. Use "Upload / Record" instead.'
         );
       }
+      const isPortrait = window.innerHeight > window.innerWidth;
       stream = await navigator.mediaDevices.getUserMedia({
         video: {
-          facingMode,
-          width: { ideal: 1280 },
-          height: { ideal: 720 }
+          facingMode: { ideal: facingMode },
+          width: { ideal: isPortrait ? 720 : 1280 },
+          height: { ideal: isPortrait ? 1280 : 720 }
         },
         audio: false
       });
+
+      // Reset digital zoom to 1.0x if the phone supports zoom control (prevents 0.5x/2x surprise zoom)
+      try {
+        const track = stream.getVideoTracks()[0];
+        if (track && typeof track.getCapabilities === 'function') {
+          const caps = track.getCapabilities();
+          if (caps && caps.zoom && caps.zoom.min <= 1 && caps.zoom.max >= 1) {
+            await track.applyConstraints({ advanced: [{ zoom: 1 }] });
+          }
+        }
+      } catch (_) {}
+
       video.srcObject = stream;
       try {
         await video.play();
@@ -195,11 +208,8 @@ export function createCameraController(elements, callbacks = {}) {
     const fps = 10;
     const totalTarget = recordSec * fps;
     const capturedFrames = [];
-    const vw = video.videoWidth || 640;
-    const vh = video.videoHeight || 480;
-    const scale = Math.min(1, 720 / Math.max(vw, vh));
-    const cw = Math.max(2, Math.round(vw * scale));
-    const ch = Math.max(2, Math.round(vh * scale));
+    let finalW = 0;
+    let finalH = 0;
 
     playBeep(1040, 140);
     let elapsedMs = 0;
@@ -226,8 +236,8 @@ export function createCameraController(elements, callbacks = {}) {
       if (callbacks.onVideoFramesCapture && capturedFrames.length >= 3) {
         callbacks.onVideoFramesCapture({
           frames: capturedFrames,
-          width: cw,
-          height: ch,
+          width: finalW || 640,
+          height: finalH || 480,
           fps
         });
       }
@@ -240,11 +250,20 @@ export function createCameraController(elements, callbacks = {}) {
         finishRecording();
         return;
       }
-      const c = document.createElement('canvas');
-      c.width = cw;
-      c.height = ch;
-      c.getContext('2d').drawImage(video, 0, 0, cw, ch);
-      capturedFrames.push({ timeSec: elapsedMs / 1000, image: c });
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      if (vw > 0 && vh > 0) {
+        const scale = Math.min(1, 720 / Math.max(vw, vh));
+        const cw = Math.max(2, Math.round(vw * scale));
+        const ch = Math.max(2, Math.round(vh * scale));
+        finalW = cw;
+        finalH = ch;
+        const c = document.createElement('canvas');
+        c.width = cw;
+        c.height = ch;
+        c.getContext('2d').drawImage(video, 0, 0, vw, vh, 0, 0, cw, ch);
+        capturedFrames.push({ timeSec: elapsedMs / 1000, image: c });
+      }
 
       elapsedMs += stepMs;
       const secsLeft = Math.max(0, Math.ceil((recordSec * 1000 - elapsedMs) / 1000));
