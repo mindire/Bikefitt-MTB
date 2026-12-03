@@ -215,6 +215,8 @@ export function createCameraController(elements, callbacks = {}) {
     }
 
     const finishRecording = () => {
+      if (!mediaRecorder) return;
+      mediaRecorder = null;
       if (countdownId !== null) {
         clearInterval(countdownId);
         countdownId = null;
