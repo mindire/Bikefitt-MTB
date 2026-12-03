@@ -782,7 +782,19 @@ export function computeDynamicSummary(
 
   const bdc = series[bdcIndex];
   const tdc = series[tdcIndex];
-  const hipBouncePct = Math.round(Math.max(0, (maxHipY - minHipY) * 100) * 10) / 10;
+
+  // 3-frame moving average on hipY to filter out single-frame AI jitter / handheld micro-shake
+  let smoothMinHipY = Infinity;
+  let smoothMaxHipY = -Infinity;
+  for (let i = 0; i < series.length; i++) {
+    const prev = series[Math.max(0, i - 1)].hipY;
+    const curr = series[i].hipY;
+    const next = series[Math.min(series.length - 1, i + 1)].hipY;
+    const avg = (prev + curr + next) / 3;
+    if (avg < smoothMinHipY) smoothMinHipY = avg;
+    if (avg > smoothMaxHipY) smoothMaxHipY = avg;
+  }
+  const hipBouncePct = Math.round(Math.max(0, (smoothMaxHipY - smoothMinHipY) * 100) * 10) / 10;
   const ankleRangeDeg = Math.round(Math.min(45, Math.max(0, (maxShinPitch - minShinPitch) * 0.45)) * 10) / 10;
 
   // Dynamic clinical alerts
@@ -815,7 +827,7 @@ export function computeDynamicSummary(
     });
   }
 
-  if (hipBouncePct > 2.2) {
+  if (hipBouncePct > 3.2) {
     alerts.push({
       code: 'DYN_HIP_BOUNCE',
       severity: 'adjust',

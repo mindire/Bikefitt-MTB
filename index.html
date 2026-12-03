@@ -123,15 +123,73 @@
             </div>
           </div>
 
-          <!-- Photo Capture Card -->
-          <div class="vf-card vf-stack-sm">
-            <div class="vf-row-between">
-              <h2 class="vf-card-title">Take or Upload Side-View Photo</h2>
-              <span class="vf-card-subtitle">Crank at 6 o'clock</span>
+          <!-- Dynamic Video Mode Card (Recommended · Primary) -->
+          <div class="vf-card vf-stack-sm" data-testid="dynamic-video-card">
+            <div class="vf-row-between vf-wrap">
+              <div>
+                <h2 class="vf-card-title">Dynamic Video Fit (5–10s Pedaling Clip)</h2>
+                <p class="vf-card-subtitle">Most accurate: 12 fps AI measures real pedaling knee (30°–40°), TDC hip, ankle range &amp; hip bounce.</p>
+              </div>
+              <span class="vf-badge vf-badge--success">Recommended</span>
             </div>
 
             <div class="vf-photo-actions">
               <label class="vf-btn vf-btn--primary vf-file-btn">
+                <span>Record 5–10s Video (Camera)</span>
+                <input
+                  id="video-camera-input"
+                  data-testid="video-camera-input"
+                  type="file"
+                  accept="video/*"
+                  capture="environment"
+                  class="vf-sr-only"
+                />
+              </label>
+
+              <label class="vf-btn vf-btn--secondary vf-file-btn">
+                <span>Upload Video from Gallery</span>
+                <input
+                  id="video-input"
+                  data-testid="video-input"
+                  type="file"
+                  accept="video/*"
+                  class="vf-sr-only"
+                />
+              </label>
+            </div>
+
+            <div class="vf-timer-cta">
+              <span class="vf-card-subtitle">Filming yourself solo?</span>
+              <div class="vf-row vf-wrap">
+                <button id="open-video-timer-btn" data-testid="open-video-timer-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">
+                  5s Self-Timer → Record 6s
+                </button>
+                <button id="demo-video-btn" data-testid="demo-video-btn" type="button" class="vf-btn vf-btn--ghost vf-btn--sm">
+                  Try Dynamic Demo
+                </button>
+              </div>
+            </div>
+
+            <div id="video-progress-wrap" class="vf-stack-sm vf-hidden">
+              <div class="vf-row-between">
+                <span id="video-progress-text" class="vf-card-subtitle">Analyzing video frames on-device…</span>
+                <span id="video-progress-pct" class="vf-mono vf-tabular">0%</span>
+              </div>
+              <div class="vf-progress">
+                <div id="video-progress-bar" class="vf-progress-bar" style="width:0%"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Static Photo Capture Card (Quick Alternative) -->
+          <div class="vf-card vf-stack-sm">
+            <div class="vf-row-between">
+              <h2 class="vf-card-title">Static Photo Fit (Quick Alternative)</h2>
+              <span class="vf-card-subtitle">Crank at 6 o'clock</span>
+            </div>
+
+            <div class="vf-photo-actions">
+              <label class="vf-btn vf-btn--secondary vf-file-btn">
                 <span>Take Photo (Friend / Camera)</span>
                 <input
                   id="camera-input"
@@ -144,7 +202,7 @@
               </label>
 
               <label class="vf-btn vf-btn--secondary vf-file-btn">
-                <span>Upload from Gallery</span>
+                <span>Upload Photo from Gallery</span>
                 <input
                   id="gallery-input"
                   data-testid="gallery-input"
@@ -158,7 +216,7 @@
             <div class="vf-timer-cta">
               <span class="vf-card-subtitle">Fitting yourself solo?</span>
               <button id="open-timer-btn" data-testid="open-timer-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">
-                Open 5s / 10s / 15s Self-Timer Camera
+                Open 5s / 10s / 15s Self-Timer Photo
               </button>
             </div>
 
@@ -172,51 +230,6 @@
                 <strong>Try MTB Trail Demo</strong>
                 <span class="vf-card-subtitle">Simulated high saddle + locked elbows</span>
               </button>
-            </div>
-          </div>
-
-          <!-- Dynamic Video Mode Card (5-10s Pedaling Clip) -->
-          <div class="vf-card vf-stack-sm" data-testid="dynamic-video-card">
-            <div class="vf-row-between vf-wrap">
-              <div>
-                <h2 class="vf-card-title">Dynamic Video Fit (5–10s Pedaling Clip)</h2>
-                <p class="vf-card-subtitle">Smart 12 fps AI tracks BDC/TDC knee &amp; hip angles, ankle range, and hip bounce.</p>
-              </div>
-              <span class="vf-badge vf-badge--accent">NEW · v3.0</span>
-            </div>
-
-            <div class="vf-photo-actions">
-              <label class="vf-btn vf-btn--primary vf-file-btn">
-                <span>Upload / Record 5–10s Video</span>
-                <input
-                  id="video-input"
-                  data-testid="video-input"
-                  type="file"
-                  accept="video/*"
-                  class="vf-sr-only"
-                />
-              </label>
-
-              <button id="demo-video-btn" data-testid="demo-video-btn" type="button" class="vf-btn vf-btn--secondary">
-                Try Dynamic Indoor Demo
-              </button>
-            </div>
-
-            <div class="vf-timer-cta">
-              <span class="vf-card-subtitle">Filming yourself solo?</span>
-              <button id="open-video-timer-btn" data-testid="open-video-timer-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">
-                Open 5s Self-Timer → Record 6s Video
-              </button>
-            </div>
-
-            <div id="video-progress-wrap" class="vf-stack-sm vf-hidden">
-              <div class="vf-row-between">
-                <span id="video-progress-text" class="vf-card-subtitle">Analyzing video frames on-device…</span>
-                <span id="video-progress-pct" class="vf-mono vf-tabular">0%</span>
-              </div>
-              <div class="vf-progress">
-                <div id="video-progress-bar" class="vf-progress-bar" style="width:0%"></div>
-              </div>
             </div>
           </div>
 

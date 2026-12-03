@@ -637,8 +637,13 @@ function renderLiveAngles() {
 function renderReport() {
   const metrics = computeMetrics(state.landmarks, state.photoWidth, state.photoHeight, state.facingRight);
   const profile = BIKE_PROFILES[state.bikeType] || BIKE_PROFILES.road_endurance;
-  const scoreObj = computeFitScore(metrics, state.bikeType);
-  const recs = generateRecommendations(metrics, state.bikeType, state.inseamCm, state.units);
+  const isDynamic = Boolean(state.dynamicClip?.summary);
+  // Dynamic pedaling reads ~5° more flexed than static; adjust kneeFlex target to 30°-40° when in Dynamic Video mode
+  const effectiveMetrics = isDynamic
+    ? { ...metrics, kneeFlex: Math.max(0, metrics.kneeFlex - 5) }
+    : metrics;
+  const scoreObj = computeFitScore(effectiveMetrics, state.bikeType);
+  const recs = generateRecommendations(effectiveMetrics, state.bikeType, state.inseamCm, state.units);
 
   // Score ring + unified headline
   const ring = document.getElementById('score-ring');
@@ -655,7 +660,8 @@ function renderReport() {
 
   const bikeLabelEl = document.getElementById('report-bike-label');
   if (bikeLabelEl) {
-    bikeLabelEl.textContent = `${profile.name} · ${state.units === 'metric' ? 'Metric (mm)' : 'Imperial (in)'}`;
+    const modeTag = isDynamic ? 'Dynamic Video' : 'Static Photo';
+    bikeLabelEl.textContent = `${profile.name} · ${modeTag} · ${state.units === 'metric' ? 'Metric (mm)' : 'Imperial (in)'}`;
   }
 
   // 5 Angle Bars
@@ -663,8 +669,12 @@ function renderReport() {
   if (barsWrap) {
     barsWrap.innerHTML = METRIC_KEYS.map((k) => {
       const val = metrics[k];
-      const tg = profile.targets[k];
-      const st = scoreObj.statuses[k];
+      const baseTg = profile.targets[k];
+      const tg =
+        isDynamic && k === 'kneeFlex'
+          ? { ...baseTg, min: 30, max: 40, ideal: 35, label: 'Dynamic Knee Flex (BDC)' }
+          : baseTg;
+      const st = evaluateStatus(val, tg);
       const statusText =
         st === 'optimal' ? 'Optimal' : val < tg.min ? 'Too Low / Tight' : 'Too High / Open';
       const colorVar =
@@ -1405,11 +1415,13 @@ async function boot() {
   });
 
   // Dynamic Video Mode controls (v3.0)
-  document.getElementById('video-input')?.addEventListener('change', (e) => {
+  const onVideoPick = (e) => {
     const file = e.target.files && e.target.files[0];
     e.target.value = '';
     if (file) handleVideoUpload(file);
-  });
+  };
+  document.getElementById('video-camera-input')?.addEventListener('change', onVideoPick);
+  document.getElementById('video-input')?.addEventListener('change', onVideoPick);
   document.getElementById('demo-video-btn')?.addEventListener('click', () => {
     selectBikeType('indoor_trainer');
     const clip = createDynamicDemoClip('indoor_trainer');
