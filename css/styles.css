@@ -1178,6 +1178,50 @@ body {
   color: var(--color-accent-fg);
 }
 
+/* Step 2 Tracking Quality & Auto-Scale Strip (v30) */
+.vf-quality-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.42rem 0.55rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-alt);
+  border: 1px solid var(--color-border);
+}
+.vf-q-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  padding: 0.16rem 0.48rem;
+  border-radius: 999px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+.vf-q-pill--ok {
+  border-color: rgba(47, 179, 115, 0.45);
+  color: var(--vf-success);
+}
+.vf-q-pill--warn {
+  border-color: rgba(217, 119, 6, 0.45);
+  color: var(--vf-warning);
+}
+.vf-q-pill--accent {
+  border-color: rgba(22, 94, 58, 0.4);
+  color: var(--color-accent);
+}
+.vf-propagate-row {
+  padding: 0.38rem 0.55rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-alt);
+  border: 1px solid var(--color-border);
+}
+
 /* Accessibility: keyboard focus ring & reduced motion */
 :focus-visible {
   outline: 2px solid var(--color-accent);

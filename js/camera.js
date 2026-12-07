@@ -11,7 +11,7 @@
  * - Non-obscuring top-center floating recording pill HUD + gimbal-lock-free horizon leveler
  */
 
-import { t } from './i18n.js?v=29';
+import { t } from './i18n.js?v=30';
 
 const LENS_PREF_KEY = 'velofit_cam_lens_v2';
 

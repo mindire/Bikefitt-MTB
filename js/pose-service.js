@@ -27,7 +27,7 @@ const DEFAULT_CACHE_NAME = 'velofit-ai-v1';
 const DEFAULT_MAX_DIM = 1024;
 const DEFAULT_DETECT_TIMEOUT_MS = 15000;
 
-const DEFAULT_WORKER_URL = new URL('./pose.worker.mjs?v=29', import.meta.url).href;
+const DEFAULT_WORKER_URL = new URL('./pose.worker.mjs?v=30', import.meta.url).href;
 const DEFAULT_VISION_BUNDLE_URL = new URL('../vendor/mediapipe/vision_bundle.mjs', import.meta.url).href;
 const DEFAULT_WASM_BASE_URL = new URL('../vendor/mediapipe/wasm', import.meta.url).href;
 const DEFAULT_MODEL_URL = new URL('../vendor/mediapipe/models/pose_landmarker_full.task', import.meta.url).href;
@@ -349,10 +349,11 @@ async function createWorkerAdapter({ workerUrl, visionBundleUrl, wasmBaseUrl, mo
     });
   };
 
+  let initRes = null;
   try {
     // CRITICAL: transfer a copy so caller's `modelBytes` stays intact for main-thread fallback
     const workerCopy = modelBytes.slice();
-    await callWorker(
+    initRes = await callWorker(
       {
         type: 'init',
         visionBundleUrl,
@@ -374,6 +375,7 @@ async function createWorkerAdapter({ workerUrl, visionBundleUrl, wasmBaseUrl, mo
   return {
     mode: 'worker',
     needsBitmap: true,
+    delegate: initRes?.delegate || null,
     async detect(prepared, opts = {}) {
       let bitmap = prepared.bitmap;
       if (!bitmap) {
@@ -450,6 +452,7 @@ async function createMainThreadAdapter({ visionBundleUrl, wasmBaseUrl, modelByte
     outputSegmentationMasks: false,
   };
   let landmarker = null;
+  let activeDelegate = null;
   if (hasMainThreadWebGL2()) {
     try {
       landmarker = await PoseLandmarker.createFromOptions(fileset, {
@@ -459,8 +462,10 @@ async function createMainThreadAdapter({ visionBundleUrl, wasmBaseUrl, modelByte
           delegate: 'GPU',
         },
       });
+      activeDelegate = 'GPU';
     } catch {
       landmarker = null;
+      activeDelegate = null;
     }
   }
   if (!landmarker) {
@@ -471,6 +476,7 @@ async function createMainThreadAdapter({ visionBundleUrl, wasmBaseUrl, modelByte
         delegate: 'CPU',
       },
     });
+    activeDelegate = 'CPU';
   }
   let currentMode = 'IMAGE';
   let lastTs = -1;
@@ -479,6 +485,7 @@ async function createMainThreadAdapter({ visionBundleUrl, wasmBaseUrl, modelByte
   return {
     mode: 'main-thread',
     needsBitmap: false,
+    delegate: activeDelegate,
     async detect(prepared, opts = {}) {
       const input = prepared.canvas || prepared.bitmap || prepared.source;
       const wantVideo = Boolean(opts.useVideoMode) && Number.isFinite(opts.timestampMs);
@@ -572,6 +579,7 @@ export function createPoseService(options = {}) {
   let cachedModelBytes = null;
   let cachedModelUrl = null;
   let cachedModelFromCache = false;
+  let cachedDelegate = null;
   let warmPromise = null;
   const progressSubscribers = new Set();
   const activeCancellers = new Set();
@@ -862,6 +870,7 @@ export function createPoseService(options = {}) {
             throw makeTaggedError('Pose service disposed during initialization.', 'RUNTIME_ERROR');
           }
           adapter = workerAdapter;
+          cachedDelegate = workerAdapter?.delegate || null;
           return adapter;
         } catch (err) {
           firstErr = err;
@@ -876,6 +885,7 @@ export function createPoseService(options = {}) {
           throw makeTaggedError('Pose service disposed during initialization.', 'RUNTIME_ERROR');
         }
         adapter = mainAdapter;
+        cachedDelegate = mainAdapter?.delegate || null;
         return adapter;
       } catch (secondErr) {
         const finalErr = secondErr || firstErr;
@@ -1082,6 +1092,7 @@ export function createPoseService(options = {}) {
       byteLength: cachedModelBytes ? cachedModelBytes.byteLength : 0,
       isHeavy: Boolean(cachedModelUrl && /heavy/i.test(cachedModelUrl)),
       fromCache: cachedModelFromCache,
+      delegate: cachedDelegate,
     };
   }
 
@@ -1104,6 +1115,7 @@ export function createPoseService(options = {}) {
     cachedModelBytes = null;
     cachedModelUrl = null;
     cachedModelFromCache = false;
+    cachedDelegate = null;
     state = POSE_STATES.IDLE;
     if (activeAdapter && typeof activeAdapter.dispose === 'function') {
       try {

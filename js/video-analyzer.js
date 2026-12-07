@@ -14,8 +14,8 @@ import {
   REAR_VIEW_SPIN_QFACTOR_NOTE,
   getDisciplineTargets
 } from './kb.js?v=25';
-import { computeDynamicSummary } from './biomechanics.js?v=28';
-import { t } from './i18n.js?v=29';
+import { computeDynamicSummary } from './biomechanics.js?v=30';
+import { t } from './i18n.js?v=30';
 import { SIDE_INDICES, mapPoseToVeloFitLandmarks } from './pose-postprocessor.js?v=21';
 
 const SKELETON_SEGS = [
@@ -27,6 +27,14 @@ const SKELETON_SEGS = [
 ];
 
 const clamp01 = (v) => Math.max(0.02, Math.min(0.98, v));
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) {
+    const err = new Error('Video analysis cancelled.');
+    err.name = 'AbortError';
+    throw err;
+  }
+}
 
 async function decodeBlobToBitmap(blob) {
   if (!blob) return null;
@@ -170,8 +178,10 @@ export function createFrameStore(frames) {
 async function extractVideoFrames30fps(fileOrBlob, {
   fps = 30,
   maxSeconds = 7,
+  signal = null,
   onExtractProgress
 } = {}) {
+  throwIfAborted(signal);
   const url = URL.createObjectURL(fileOrBlob);
   const video = document.createElement('video');
   video.muted = true;
@@ -181,9 +191,21 @@ async function extractVideoFrames30fps(fileOrBlob, {
 
   try {
     await new Promise((resolve, reject) => {
-      video.onloadedmetadata = () => resolve();
-      video.onerror = () => reject(new Error('Could not decode video file. Try an MP4 or WebM clip.'));
+      const onAbort = () => reject(Object.assign(new Error('Video analysis cancelled.'), { name: 'AbortError' }));
+      if (signal) {
+        if (signal.aborted) { onAbort(); return; }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      video.onloadedmetadata = () => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      video.onerror = () => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        reject(new Error('Could not decode video file. Try an MP4 or WebM clip.'));
+      };
     });
+    throwIfAborted(signal);
 
     const rawDur = Math.max(0.5, video.duration || 3);
     // On clips >= 8.5 s, skip the initial 1.5 s ramp-up so the 7 s @ 30 fps window captures clean steady pedaling
@@ -212,6 +234,7 @@ async function extractVideoFrames30fps(fileOrBlob, {
 
       try {
         await seekVideo(video, startOffsetSec);
+        throwIfAborted(signal);
         video.playbackRate = 2.0;
 
         const fastFrames = [];
@@ -225,16 +248,22 @@ async function extractVideoFrames30fps(fileOrBlob, {
           let rvfcId = null;
           let stallTimer = null;
 
+          const onAbort = () => cleanup();
           const cleanup = () => {
             if (done) return;
             done = true;
             if (stallTimer) clearTimeout(stallTimer);
+            if (signal) signal.removeEventListener('abort', onAbort);
             if (rvfcId !== null && typeof video.cancelVideoFrameCallback === 'function') {
               try { video.cancelVideoFrameCallback(rvfcId); } catch (_) {}
             }
             try { video.pause(); } catch (_) {}
             resolve();
           };
+          if (signal) {
+            if (signal.aborted) { cleanup(); return; }
+            signal.addEventListener('abort', onAbort, { once: true });
+          }
 
           const resetWatchdog = () => {
             if (stallTimer) clearTimeout(stallTimer);
@@ -246,6 +275,11 @@ async function extractVideoFrames30fps(fileOrBlob, {
 
           const onFrame = (_now, metadata) => {
             if (done) return;
+            if (signal?.aborted) {
+              video.removeEventListener('ended', onEnded);
+              cleanup();
+              return;
+            }
             resetWatchdog();
             const mt = Number.isFinite(metadata?.mediaTime) ? metadata.mediaTime : video.currentTime;
             if (mt >= startOffsetSec + duration + 0.04 || fastFrames.length >= maxFrames) {
@@ -292,12 +326,15 @@ async function extractVideoFrames30fps(fileOrBlob, {
           }
         });
 
+        throwIfAborted(signal);
         await Promise.all(encodes);
+        throwIfAborted(signal);
         const valid = fastFrames.filter((f) => f.blob);
         if (valid.length >= Math.max(6, Math.round(maxFrames * 0.55))) {
           rawFrames = valid;
         }
-      } catch (_) {
+      } catch (err) {
+        if (err?.name === 'AbortError') throw err;
         rawFrames = null;
       } finally {
         for (const c of ring) {
@@ -316,30 +353,36 @@ async function extractVideoFrames30fps(fileOrBlob, {
       scratch.height = ch;
       const sCtx = scratch.getContext('2d', { alpha: false });
 
-      for (let i = 0; i < maxFrames; i++) {
-        const tRel = (i / Math.max(1, maxFrames - 1)) * duration;
-        await seekVideo(video, startOffsetSec + tRel);
-        sCtx.drawImage(video, 0, 0, cw, ch);
+      try {
+        for (let i = 0; i < maxFrames; i++) {
+          throwIfAborted(signal);
+          const tRel = (i / Math.max(1, maxFrames - 1)) * duration;
+          await seekVideo(video, startOffsetSec + tRel);
+          throwIfAborted(signal);
+          sCtx.drawImage(video, 0, 0, cw, ch);
 
-        const blob = await encodeCanvasBlob(scratch, 0.8);
-        if (blob) {
-          rawFrames.push({ timeSec: Math.round(tRel * 1000) / 1000, blob, image: null });
-        } else {
-          const copy = document.createElement('canvas');
-          copy.width = cw;
-          copy.height = ch;
-          copy.getContext('2d').drawImage(scratch, 0, 0);
-          rawFrames.push({ timeSec: Math.round(tRel * 1000) / 1000, blob: null, image: copy });
-        }
+          const blob = await encodeCanvasBlob(scratch, 0.8);
+          if (blob) {
+            rawFrames.push({ timeSec: Math.round(tRel * 1000) / 1000, blob, image: null });
+          } else {
+            const copy = document.createElement('canvas');
+            copy.width = cw;
+            copy.height = ch;
+            copy.getContext('2d').drawImage(scratch, 0, 0);
+            rawFrames.push({ timeSec: Math.round(tRel * 1000) / 1000, blob: null, image: copy });
+          }
 
-        if (onExtractProgress) {
-          onExtractProgress((i + 1) / maxFrames);
+          if (onExtractProgress) {
+            onExtractProgress((i + 1) / maxFrames);
+          }
         }
+      } finally {
+        scratch.width = 0;
+        scratch.height = 0;
       }
-      scratch.width = 0;
-      scratch.height = 0;
     }
 
+    throwIfAborted(signal);
     const totalSpan = rawFrames.length > 1
       ? Math.max(0.2, rawFrames[rawFrames.length - 1].timeSec - rawFrames[0].timeSec)
       : duration;
@@ -361,11 +404,15 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
   maxSeconds = 7,
   bikeType = 'indoor_trainer',
   enableTapeSnap = false,
+  crankLengthMm = 172.5,
+  signal = null,
   onProgress
 } = {}) {
+  throwIfAborted(signal);
   const { rawFrames, width, height, fps: effectiveFps } = await extractVideoFrames30fps(fileOrBlob, {
     fps,
     maxSeconds,
+    signal,
     onExtractProgress: (ratio) => {
       if (onProgress) onProgress(ratio * 0.25, Math.round(ratio * rawCountHint(maxSeconds, fps)), rawCountHint(maxSeconds, fps));
     }
@@ -375,12 +422,14 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
   const total = rawFrames.length;
 
   for (let i = 0; i < total; i++) {
+    throwIfAborted(signal);
     const rf = rawFrames[i];
     let bmp = null;
     let img = rf.image;
     try {
       if (!img && rf.blob) {
         bmp = await decodeBlobToBitmap(rf.blob);
+        throwIfAborted(signal);
         img = bmp;
       }
       if (!img) continue;
@@ -391,6 +440,7 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
         resetVideoTrack: i === 0,
         maxDim: 640
       });
+      throwIfAborted(signal);
       if (res && (res.status === 'SNAPPED_HIGH' || res.status === 'SNAPPED_CHECK') && res.landmarks) {
         detections.push({ timeSec: rf.timeSec, blob: rf.blob || null, image: rf.image || null, res });
       }
@@ -405,11 +455,16 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
     }
   }
 
+  throwIfAborted(signal);
   if (detections.length < 3) {
     throw new Error('Could not detect a clear side-view cyclist across enough video frames. Ensure full body is visible from the side.');
   }
 
-  return await finalizeSideViewClip(detections, width, height, effectiveFps, bikeType, { enableTapeSnap });
+  return await finalizeSideViewClip(detections, width, height, effectiveFps, bikeType, {
+    enableTapeSnap,
+    crankLengthMm,
+    signal
+  });
 }
 
 function rawCountHint(maxSeconds, fps) {
@@ -472,7 +527,472 @@ const JOINT_SG_WINDOW = {
  * 1-frame spikes, apply optional HSV yellow tape snap via 1 reusable scratch canvas,
  * and apply zero-phase Quadratic Savitzky-Golay smoothing.
  */
-export async function finalizeSideViewClip(detections, width, height, fps, bikeType, { enableTapeSnap = false } = {}) {
+/**
+ * 2-pass robust centered algebraic Kasa circle fit on ankle pixel coordinates.
+ * Pass 1 fits all finite points; Pass 2 refits after discarding radial outliers.
+ */
+export function fitCrankCircle(pointsPx) {
+  if (!Array.isArray(pointsPx)) return null;
+  const valid = pointsPx.filter(
+    (p) => p && Number.isFinite(p.x) && Number.isFinite(p.y)
+  );
+  if (valid.length < 6) return null;
+
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  let sumX = 0, sumY = 0;
+  for (const p of valid) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+    sumX += p.x;
+    sumY += p.y;
+  }
+  const spanX = maxX - minX;
+  const spanY = maxY - minY;
+  if (spanX < 10 && spanY < 10) return null;
+
+  const mx = sumX / valid.length;
+  const my = sumY / valid.length;
+
+  const solveKasa = (pts) => {
+    const n = pts.length;
+    if (n < 5) return null;
+    let Suu = 0, Svv = 0, Suv = 0, Su = 0, Sv = 0, Suz = 0, Svz = 0, Sz = 0;
+    for (const p of pts) {
+      const u = p.x - mx;
+      const v = p.y - my;
+      const z = u * u + v * v;
+      Suu += u * u;
+      Svv += v * v;
+      Suv += u * v;
+      Su += u;
+      Sv += v;
+      Suz += u * z;
+      Svz += v * z;
+      Sz += z;
+    }
+    const det =
+      Suu * (Svv * n - Sv * Sv) -
+      Suv * (Suv * n - Sv * Su) +
+      Su * (Suv * Sv - Svv * Su);
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-8) return null;
+
+    const Da =
+      Suz * (Svv * n - Sv * Sv) -
+      Suv * (Svz * n - Sv * Sz) +
+      Su * (Svz * Sv - Svv * Sz);
+    const Db =
+      Suu * (Svz * n - Sv * Sz) -
+      Suz * (Suv * n - Sv * Su) +
+      Su * (Suv * Sz - Svz * Su);
+    const Dc =
+      Suu * (Svv * Sz - Svz * Sv) -
+      Suv * (Suv * Sz - Svz * Su) +
+      Suz * (Suv * Sv - Svv * Su);
+
+    const cx0 = (Da / det) * 0.5;
+    const cy0 = (Db / det) * 0.5;
+    const c0 = Dc / det;
+    const rSq = cx0 * cx0 + cy0 * cy0 + c0;
+    if (!Number.isFinite(rSq) || rSq <= 0) return null;
+    return { cx: mx + cx0, cy: my + cy0, r: Math.sqrt(rSq) };
+  };
+
+  const fit1 = solveKasa(valid);
+  if (!fit1 || !Number.isFinite(fit1.r) || fit1.r < 10 || fit1.r > 2000) return null;
+
+  const residuals1 = valid.map((p) => Math.abs(Math.hypot(p.x - fit1.cx, p.y - fit1.cy) - fit1.r));
+  const sortedRes = residuals1.slice().sort((a, b) => a - b);
+  const medRes = sortedRes[Math.floor(sortedRes.length / 2)] || 0;
+  const cutoff = Math.max(fit1.r * 0.22, medRes * 2.5, 8);
+  const inliers1 = valid.filter((_, idx) => residuals1[idx] <= cutoff);
+
+  const fit2 = inliers1.length >= 6 ? (solveKasa(inliers1) || fit1) : fit1;
+  if (!fit2 || !Number.isFinite(fit2.r) || fit2.r < 10 || fit2.r > 1500) return null;
+  if (spanX < fit2.r * 0.35 && spanY < fit2.r * 0.35) return null;
+
+  const inlierThresh = Math.max(fit2.r * 0.20, 6);
+  let inlierCount = 0;
+  let sumSqErr = 0;
+  for (const p of valid) {
+    const err = Math.abs(Math.hypot(p.x - fit2.cx, p.y - fit2.cy) - fit2.r);
+    if (err <= inlierThresh) {
+      inlierCount += 1;
+      sumSqErr += err * err;
+    }
+  }
+  const inlierRatio = inlierCount / valid.length;
+  const rmsResidualPx = inlierCount > 0 ? Math.sqrt(sumSqErr / inlierCount) : 999;
+
+  return {
+    cx: fit2.cx,
+    cy: fit2.cy,
+    r: fit2.r,
+    inlierCount,
+    inlierRatio,
+    rmsResidualPx
+  };
+}
+
+/**
+ * Multi-frame 2-state Viterbi dynamic-programming leg-lock solver.
+ * Handles consecutive 1–15+ frame left/right leg label swaps cleanly for knee and ankle.
+ */
+export function solveViterbiLegTrack(rawDetections, lockedSide = 'right', width = 640, height = 480) {
+  if (!Array.isArray(rawDetections) || rawDetections.length === 0) {
+    return { resolved: [], swapsFixed: 0, kneeSwapsFixed: 0, ankleSwapsFixed: 0, jointSwapsFixed: 0 };
+  }
+
+  const nearSide = lockedSide === 'left' ? 'left' : 'right';
+  const farSide = nearSide === 'right' ? 'left' : 'right';
+  const nearIdx = SIDE_INDICES[nearSide];
+  const farIdx = SIDE_INDICES[farSide];
+  const aspect = Math.max(0.25, width / Math.max(1, height));
+  const n = rawDetections.length;
+
+  const getRawPose = (entry) => {
+    if (!entry) return null;
+    if (Array.isArray(entry)) return entry;
+    return entry._rawPose || entry.rawPose || entry.res?.rawPose || null;
+  };
+
+  const extractPt = (rawPose, idx) => {
+    if (!Array.isArray(rawPose) || !rawPose[idx]) return null;
+    const p = rawPose[idx];
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return null;
+    return {
+      x: clamp01(p.x),
+      y: clamp01(p.y),
+      visibility: Number.isFinite(p.visibility) ? p.visibility : 0.65
+    };
+  };
+
+  // Reference thigh length from high-confidence near-side frames
+  const thighSamples = [];
+  const hipPts = [];
+  for (let i = 0; i < n; i++) {
+    const rawPose = getRawPose(rawDetections[i]);
+    const hip = rawDetections[i]?.landmarks?.hip || extractPt(rawPose, nearIdx.hip);
+    hipPts.push(hip || null);
+    const knee = extractPt(rawPose, nearIdx.knee) || rawDetections[i]?.landmarks?.knee || null;
+    if (hip && knee && (knee.visibility ?? 0.65) >= 0.35) {
+      thighSamples.push(Math.hypot((knee.x - hip.x) * aspect, knee.y - hip.y));
+    }
+  }
+  const medThigh = thighSamples.length
+    ? thighSamples.slice().sort((a, b) => a - b)[Math.floor(thighSamples.length / 2)]
+    : 0;
+
+  const transCost = (prevPt, currPt) => {
+    if (!prevPt || !currPt) return 0.05;
+    const step = Math.hypot((currPt.x - prevPt.x) * aspect, currPt.y - prevPt.y);
+    return step * 0.8 + (step > 0.065 ? (step - 0.04) * 1.5 + 8 * step * step : 0);
+  };
+
+  const solveJointChain = (jointName) => {
+    const cands = new Array(n);
+    const dp0 = new Float64Array(n);
+    const dp1 = new Float64Array(n);
+    const prevChoice0 = new Uint8Array(n);
+    const prevChoice1 = new Uint8Array(n);
+
+    for (let i = 0; i < n; i++) {
+      const rawPose = getRawPose(rawDetections[i]);
+      const p0 = extractPt(rawPose, nearIdx[jointName]) ||
+        (rawDetections[i]?.landmarks?.[jointName] ? { ...rawDetections[i].landmarks[jointName] } : null);
+      const p1 = extractPt(rawPose, farIdx[jointName]);
+      cands[i] = [p0, p1];
+    }
+
+    const unaryCost = (i, s) => {
+      const pt = cands[i][s];
+      if (!pt) return 0.5;
+      let cost = s === 1 ? 0.008 : 0;
+      if ((pt.visibility ?? 0.65) < 0.2) cost += 0.015;
+      if (jointName === 'knee' && medThigh > 0.03 && hipPts[i]) {
+        const len = Math.hypot((pt.x - hipPts[i].x) * aspect, pt.y - hipPts[i].y);
+        if (Math.abs(len - medThigh) / medThigh > 0.42) cost += 0.09;
+      }
+      return cost;
+    };
+
+    dp0[0] = unaryCost(0, 0);
+    dp1[0] = unaryCost(0, 1);
+    let lastValid = [cands[0][0], cands[0][1]];
+
+    for (let i = 1; i < n; i++) {
+      const curr0 = cands[i][0] || lastValid[0];
+      const curr1 = cands[i][1] || lastValid[1];
+      const prev0 = cands[i - 1][0] || lastValid[0];
+      const prev1 = cands[i - 1][1] || lastValid[1];
+
+      const u0 = unaryCost(i, 0);
+      const u1 = unaryCost(i, 1);
+
+      const c00 = dp0[i - 1] + transCost(prev0, curr0);
+      const c10 = dp1[i - 1] + transCost(prev1, curr0);
+      if (c00 <= c10) {
+        dp0[i] = c00 + u0;
+        prevChoice0[i] = 0;
+      } else {
+        dp0[i] = c10 + u0;
+        prevChoice0[i] = 1;
+      }
+
+      const c01 = dp0[i - 1] + transCost(prev0, curr1);
+      const c11 = dp1[i - 1] + transCost(prev1, curr1);
+      if (c01 <= c11) {
+        dp1[i] = c01 + u1;
+        prevChoice1[i] = 0;
+      } else {
+        dp1[i] = c11 + u1;
+        prevChoice1[i] = 1;
+      }
+
+      if (cands[i][0]) lastValid[0] = cands[i][0];
+      if (cands[i][1]) lastValid[1] = cands[i][1];
+    }
+
+    const states = new Uint8Array(n);
+    states[n - 1] = dp1[n - 1] < dp0[n - 1] ? 1 : 0;
+    for (let i = n - 1; i > 0; i--) {
+      states[i - 1] = states[i] === 1 ? prevChoice1[i] : prevChoice0[i];
+    }
+    return { states, cands };
+  };
+
+  const kneeTrack = solveJointChain('knee');
+  const ankleTrack = solveJointChain('ankle');
+
+  const resolved = [];
+  let kneeSwapsFixed = 0;
+  let ankleSwapsFixed = 0;
+  let swapsFixed = 0;
+
+  for (let i = 0; i < n; i++) {
+    const rawPose = getRawPose(rawDetections[i]);
+    const swapKnee = kneeTrack.states[i] === 1 && Boolean(kneeTrack.cands[i][1]);
+    const swapAnkle = ankleTrack.states[i] === 1 && Boolean(ankleTrack.cands[i][1]);
+    if (swapKnee) kneeSwapsFixed += 1;
+    if (swapAnkle) ankleSwapsFixed += 1;
+    if (swapKnee || swapAnkle) swapsFixed += 1;
+
+    const chosenKnee = swapKnee ? kneeTrack.cands[i][1] : kneeTrack.cands[i][0];
+    const chosenAnkle = swapAnkle ? ankleTrack.cands[i][1] : ankleTrack.cands[i][0];
+
+    let chosenHeel = rawDetections[i]?.extraLandmarks?.heel ? { ...rawDetections[i].extraLandmarks.heel } : null;
+    let chosenFoot = rawDetections[i]?.extraLandmarks?.foot ? { ...rawDetections[i].extraLandmarks.foot } : null;
+    if (swapAnkle && rawPose) {
+      const fHeel = extractPt(rawPose, farIdx.heel);
+      const fFoot = extractPt(rawPose, farIdx.foot);
+      if (fHeel) chosenHeel = fHeel;
+      if (fFoot) chosenFoot = fFoot;
+    }
+
+    resolved.push({
+      knee: chosenKnee ? { ...chosenKnee } : null,
+      ankle: chosenAnkle ? { ...chosenAnkle } : null,
+      heel: chosenHeel,
+      foot: chosenFoot,
+      swappedKnee: swapKnee,
+      swappedAnkle: swapAnkle
+    });
+  }
+
+  return {
+    resolved,
+    swapsFixed,
+    kneeSwapsFixed,
+    ankleSwapsFixed,
+    jointSwapsFixed: kneeSwapsFixed + ankleSwapsFixed
+  };
+}
+
+/**
+ * Bare-kit soft cycling physics regularization:
+ * - Repaired radial ankle outliers beyond the fitted 2-pass Kasa crank circle
+ * - Repaired transient knee bone-length spikes while leaving hip bounce and ankling intact
+ */
+export function applySoftCyclingPhysics(frames, width = 640, height = 480) {
+  if (!Array.isArray(frames) || frames.length < 6) {
+    return { crankCircle: null, ankleOutliersFixed: 0, kneeOutliersFixed: 0, glitchesFixed: 0 };
+  }
+
+  const n = frames.length;
+  const anklePtsPx = frames.map((f) => {
+    const a = f?.landmarks?.ankle;
+    return a && Number.isFinite(a.x) && Number.isFinite(a.y)
+      ? { x: a.x * width, y: a.y * height }
+      : null;
+  });
+
+  let crankCircle = fitCrankCircle(anklePtsPx);
+  let ankleOutliersFixed = 0;
+
+  // 1. Soft crank-orbit outlier interpolation for ankle
+  if (crankCircle && crankCircle.inlierRatio >= 0.45) {
+    const radialThresh = Math.max(crankCircle.r * 0.24, 14);
+    const ankleBad = anklePtsPx.map((p) => {
+      if (!p) return true;
+      return Math.abs(Math.hypot(p.x - crankCircle.cx, p.y - crankCircle.cy) - crankCircle.r) > radialThresh;
+    });
+    const badCount = ankleBad.filter(Boolean).length;
+
+    const footDists = [];
+    for (let i = 0; i < n; i++) {
+      if (ankleBad[i]) continue;
+      const a = frames[i].landmarks?.ankle;
+      const ft = frames[i].extraLandmarks?.foot;
+      if (a && ft) footDists.push(Math.hypot((ft.x - a.x) * width, (ft.y - a.y) * height));
+    }
+    const medFootDist = footDists.length
+      ? footDists.slice().sort((a, b) => a - b)[Math.floor(footDists.length / 2)]
+      : 0;
+
+    if (badCount > 0 && badCount < n * 0.5) {
+      for (let i = 0; i < n; i++) {
+        if (!ankleBad[i] || !frames[i]?.landmarks?.ankle) continue;
+        let lIdx = -1;
+        for (let l = i - 1; l >= 0; l--) {
+          if (!ankleBad[l] && frames[l]?.landmarks?.ankle) { lIdx = l; break; }
+        }
+        let rIdx = -1;
+        for (let r = i + 1; r < n; r++) {
+          if (!ankleBad[r] && frames[r]?.landmarks?.ankle) { rIdx = r; break; }
+        }
+        if (lIdx >= 0 && rIdx >= 0 && rIdx - lIdx <= 6) {
+          const t = (i - lIdx) / (rIdx - lIdx);
+          const aL = frames[lIdx].landmarks.ankle;
+          const aR = frames[rIdx].landmarks.ankle;
+          const oldA = frames[i].landmarks.ankle;
+          const newX = clamp01(aL.x + (aR.x - aL.x) * t);
+          const newY = clamp01(aL.y + (aR.y - aL.y) * t);
+          frames[i].landmarks.ankle = { ...oldA, x: newX, y: newY };
+          ankleOutliersFixed += 1;
+
+          // Keep heel/foot coherent only when separated past median foot span
+          if (frames[i].extraLandmarks && medFootDist > 4) {
+            const ft = frames[i].extraLandmarks.foot;
+            if (ft && Math.hypot((ft.x - newX) * width, (ft.y - newY) * height) > medFootDist * 1.9) {
+              const dx = newX - oldA.x;
+              const dy = newY - oldA.y;
+              frames[i].extraLandmarks.foot = { ...ft, x: clamp01(ft.x + dx), y: clamp01(ft.y + dy) };
+              if (frames[i].extraLandmarks.heel) {
+                const hl = frames[i].extraLandmarks.heel;
+                frames[i].extraLandmarks.heel = { ...hl, x: clamp01(hl.x + dx), y: clamp01(hl.y + dy) };
+              }
+            }
+          }
+        }
+      }
+
+      if (ankleOutliersFixed > 0) {
+        const refreshed = fitCrankCircle(
+          frames.map((f) => {
+            const a = f?.landmarks?.ankle;
+            return a && Number.isFinite(a.x) && Number.isFinite(a.y)
+              ? { x: a.x * width, y: a.y * height }
+              : null;
+          })
+        );
+        if (refreshed) crankCircle = refreshed;
+      }
+    }
+  }
+
+  // 2. Soft bone-length outlier repair for knee (leaves hip bounce untouched)
+  const dThigh = new Float64Array(n);
+  const dShin = new Float64Array(n);
+  const thighList = [];
+  const shinList = [];
+
+  for (let i = 0; i < n; i++) {
+    const lms = frames[i]?.landmarks;
+    if (lms?.hip && lms?.knee && lms?.ankle) {
+      dThigh[i] = Math.hypot((lms.knee.x - lms.hip.x) * width, (lms.knee.y - lms.hip.y) * height);
+      dShin[i] = Math.hypot((lms.ankle.x - lms.knee.x) * width, (lms.ankle.y - lms.knee.y) * height);
+      thighList.push(dThigh[i]);
+      shinList.push(dShin[i]);
+    }
+  }
+
+  let kneeOutliersFixed = 0;
+  if (thighList.length >= 6 && shinList.length >= 6) {
+    const medThigh = thighList.slice().sort((a, b) => a - b)[Math.floor(thighList.length / 2)];
+    const medShin = shinList.slice().sort((a, b) => a - b)[Math.floor(shinList.length / 2)];
+    if (medThigh >= 10 && medShin >= 10) {
+      const kneeBad = frames.map((f, idx) => {
+        const lms = f?.landmarks;
+        if (!lms?.hip || !lms?.knee || !lms?.ankle) return false;
+        const tErr = Math.abs(dThigh[idx] - medThigh) / medThigh;
+        const sErr = Math.abs(dShin[idx] - medShin) / medShin;
+        return tErr > 0.26 || sErr > 0.26;
+      });
+      const badCount = kneeBad.filter(Boolean).length;
+      if (badCount > 0 && badCount < n * 0.5) {
+        for (let i = 0; i < n; i++) {
+          if (!kneeBad[i]) continue;
+          let lIdx = -1;
+          for (let l = i - 1; l >= 0; l--) {
+            if (!kneeBad[l] && frames[l]?.landmarks?.knee) { lIdx = l; break; }
+          }
+          let rIdx = -1;
+          for (let r = i + 1; r < n; r++) {
+            if (!kneeBad[r] && frames[r]?.landmarks?.knee) { rIdx = r; break; }
+          }
+          if (lIdx >= 0 && rIdx >= 0 && rIdx - lIdx <= 6) {
+            const t = (i - lIdx) / (rIdx - lIdx);
+            const kL = frames[lIdx].landmarks.knee;
+            const kR = frames[rIdx].landmarks.knee;
+            const candX = clamp01(kL.x + (kR.x - kL.x) * t);
+            const candY = clamp01(kL.y + (kR.y - kL.y) * t);
+            const hip = frames[i].landmarks.hip;
+            const ankle = frames[i].landmarks.ankle;
+            const newTErr = Math.abs(Math.hypot((candX - hip.x) * width, (candY - hip.y) * height) - medThigh) / medThigh;
+            const newSErr = Math.abs(Math.hypot((ankle.x - candX) * width, (ankle.y - candY) * height) - medShin) / medShin;
+            const curErr = Math.abs(dThigh[i] - medThigh) / medThigh + Math.abs(dShin[i] - medShin) / medShin;
+            if (newTErr + newSErr < curErr) {
+              frames[i].landmarks.knee = { ...frames[i].landmarks.knee, x: candX, y: candY };
+              kneeOutliersFixed += 1;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (crankCircle) {
+    crankCircle = {
+      ...crankCircle,
+      cxNorm: crankCircle.cx / Math.max(1, width),
+      cyNorm: crankCircle.cy / Math.max(1, height),
+      rNormX: crankCircle.r / Math.max(1, width),
+      rNormY: crankCircle.r / Math.max(1, height),
+      width,
+      height
+    };
+  }
+
+  return {
+    crankCircle,
+    ankleOutliersFixed,
+    kneeOutliersFixed,
+    glitchesFixed: ankleOutliersFixed + kneeOutliersFixed
+  };
+}
+
+/**
+ * Shared post-processing pipeline for both uploaded video and live camera captures:
+ * Clip-global locked cameraSide + multi-frame Viterbi leg-lock + optional upgraded BFS yellow-tape snap +
+ * crank-orbit soft cycling physics + zero-phase Savitzky-Golay + auto-crank scale calibration.
+ */
+export async function finalizeSideViewClip(detections, width, height, fps, bikeType, {
+  enableTapeSnap = false,
+  crankLengthMm = 172.5,
+  signal = null
+} = {}) {
+  throwIfAborted(signal);
   // 1. Confidence-weighted clip-global vote for cameraSide & facingRight
   let rightSideWeight = 0;
   let leftSideWeight = 0;
@@ -495,9 +1015,59 @@ export async function finalizeSideViewClip(detections, width, height, fps, bikeT
       ? (lockedFacing ? 'right' : 'left')
       : (rightSideWeight >= leftSideWeight ? 'right' : 'left');
 
-  // Optional single reusable scratch canvas if HSV yellow tape snap needs to read JPEG blobs
+  // 2. Map every frame strictly on the locked camera-side leg & hip
+  const frames = [];
+  for (const d of detections) {
+    const r = d.res;
+    let mapped = r;
+    if (Array.isArray(r.rawPose) && r.rawPose.length >= 29) {
+      const remapped = mapPoseToVeloFitLandmarks(
+        {
+          landmarks: [r.rawPose],
+          worldLandmarks: Array.isArray(r.rawWorldPose) ? [r.rawWorldPose] : []
+        },
+        width,
+        height,
+        { forceCameraSide: lockedSide, forceFacingRight: lockedFacing }
+      );
+      if (remapped && remapped.landmarks) mapped = remapped;
+    }
+
+    const extraLandmarks = mapped.extraLandmarks ? { ...mapped.extraLandmarks } : null;
+    const landmarks = Object.fromEntries(Object.entries(mapped.landmarks).map(([k, v]) => [k, { ...v }]));
+
+    frames.push({
+      timeSec: d.timeSec,
+      blob: d.blob || null,
+      image: d.image || null,
+      landmarks,
+      extraLandmarks,
+      facingRight: lockedFacing,
+      _rawPose: Array.isArray(r.rawPose) ? r.rawPose : null
+    });
+  }
+
+  // 3. Multi-frame Viterbi DP leg-lock continuity solver (runs BEFORE tape snap so ROIs stay on true near leg)
+  const viterbiResult = solveViterbiLegTrack(frames, lockedSide, width, height);
+  for (let i = 0; i < frames.length; i++) {
+    const rv = viterbiResult.resolved[i];
+    if (!rv) continue;
+    if (rv.swappedKnee && rv.knee && frames[i].landmarks.knee) {
+      frames[i].landmarks.knee = { ...frames[i].landmarks.knee, x: rv.knee.x, y: rv.knee.y };
+    }
+    if (rv.swappedAnkle && rv.ankle && frames[i].landmarks.ankle) {
+      frames[i].landmarks.ankle = { ...frames[i].landmarks.ankle, x: rv.ankle.x, y: rv.ankle.y };
+      if (frames[i].extraLandmarks) {
+        if (rv.heel) frames[i].extraLandmarks.heel = { ...rv.heel };
+        if (rv.foot) frames[i].extraLandmarks.foot = { ...rv.foot };
+      }
+    }
+  }
+
+  // 4. Optional upgraded indoor yellow painter's tape snap with temporal velocity prediction
   let tapeCanvas = null;
   let tapeCtx = null;
+  let tapeStats = null;
   const getTapeCanvas = () => {
     if (!tapeCanvas && typeof document !== 'undefined') {
       tapeCanvas = document.createElement('canvas');
@@ -508,111 +1078,90 @@ export async function finalizeSideViewClip(detections, width, height, fps, bikeT
     return tapeCanvas;
   };
 
-  const frames = [];
-  try {
-    // 2. Re-extract every frame strictly on the locked camera-side leg & hip
-    for (const d of detections) {
-      const r = d.res;
-      let mapped = r;
-      if (Array.isArray(r.rawPose) && r.rawPose.length >= 29) {
-        const remapped = mapPoseToVeloFitLandmarks(
-          {
-            landmarks: [r.rawPose],
-            worldLandmarks: Array.isArray(r.rawWorldPose) ? [r.rawWorldPose] : []
-          },
-          width,
-          height,
-          { forceCameraSide: lockedSide, forceFacingRight: lockedFacing }
-        );
-        if (remapped && remapped.landmarks) mapped = remapped;
-      }
-
-      const extraLandmarks = mapped.extraLandmarks ? { ...mapped.extraLandmarks } : null;
-      let landmarks;
-      if (enableTapeSnap) {
-        let targetCanvas = d.image;
+  if (enableTapeSnap) {
+    let prevSnapped = null;
+    let prevPrevSnapped = null;
+    try {
+      for (let i = 0; i < frames.length; i++) {
+        throwIfAborted(signal);
+        const f = frames[i];
+        let targetCanvas = f.image;
         let tmpBmp = null;
         try {
-          if (!targetCanvas && d.blob) {
-            tmpBmp = await decodeBlobToBitmap(d.blob);
+          if (!targetCanvas && f.blob) {
+            tmpBmp = await decodeBlobToBitmap(f.blob);
+            throwIfAborted(signal);
             const sc = getTapeCanvas();
             if (sc && tapeCtx && tmpBmp) {
               tapeCtx.drawImage(tmpBmp, 0, 0, width, height);
               targetCanvas = sc;
             }
           }
-          landmarks = refineYellowTapeMarkers(mapped.landmarks, targetCanvas, extraLandmarks);
+          if (targetCanvas) {
+            const prevVel = {};
+            if (prevSnapped && prevPrevSnapped) {
+              for (const k of ['hip', 'knee', 'ankle', 'foot']) {
+                const a = prevSnapped[k];
+                const b = prevPrevSnapped[k];
+                if (a?.tapeLocked && b?.tapeLocked) {
+                  prevVel[k] = { vx: a.x - b.x, vy: a.y - b.y };
+                }
+              }
+            }
+            const refined = refineYellowTapeMarkers(f.landmarks, targetCanvas, f.extraLandmarks, {
+              prevLandmarks: prevSnapped,
+              prevVel
+            });
+            f.landmarks = refined;
+            const snapRecord = {
+              hip: refined.hip,
+              knee: refined.knee,
+              ankle: refined.ankle,
+              foot: f.extraLandmarks?.foot || null
+            };
+            prevPrevSnapped = prevSnapped;
+            prevSnapped = snapRecord;
+          } else {
+            prevPrevSnapped = prevSnapped;
+            prevSnapped = null;
+          }
         } finally {
           if (tmpBmp && typeof tmpBmp.close === 'function') {
             try { tmpBmp.close(); } catch (_) {}
           }
         }
-      } else {
-        landmarks = Object.fromEntries(Object.entries(mapped.landmarks).map(([k, v]) => [k, { ...v }]));
       }
+    } finally {
+      if (tapeCanvas) {
+        tapeCanvas.width = 0;
+        tapeCanvas.height = 0;
+      }
+    }
 
-      frames.push({
-        timeSec: d.timeSec,
-        blob: d.blob || null,
-        image: d.image || null,
-        landmarks,
-        extraLandmarks,
-        facingRight: lockedFacing,
-        _rawPose: Array.isArray(r.rawPose) ? r.rawPose : null
-      });
+    let hipLocks = 0, kneeLocks = 0, ankleLocks = 0, footLocks = 0, footTotal = 0;
+    for (const f of frames) {
+      if (f.landmarks?.hip?.tapeLocked) hipLocks += 1;
+      if (f.landmarks?.knee?.tapeLocked) kneeLocks += 1;
+      if (f.landmarks?.ankle?.tapeLocked) ankleLocks += 1;
+      if (f.extraLandmarks?.foot) {
+        footTotal += 1;
+        if (f.extraLandmarks.foot.tapeLocked) footLocks += 1;
+      }
     }
-  } finally {
-    if (tapeCanvas) {
-      tapeCanvas.width = 0;
-      tapeCanvas.height = 0;
-    }
+    const nFrames = Math.max(1, frames.length);
+    const hipPct = Math.round((hipLocks / nFrames) * 100);
+    const kneePct = Math.round((kneeLocks / nFrames) * 100);
+    const anklePct = Math.round((ankleLocks / nFrames) * 100);
+    const footPct = footTotal > 0 ? Math.round((footLocks / footTotal) * 100) : 0;
+    const totalPossible = nFrames * 3 + footTotal;
+    const overallPct = Math.round(((hipLocks + kneeLocks + ankleLocks + footLocks) / Math.max(1, totalPossible)) * 100);
+    tapeStats = { hipPct, kneePct, anklePct, footPct, overallPct };
   }
 
-  // 3. Anti-leg-swap continuity repair
-  const otherIdx = SIDE_INDICES[lockedSide === 'right' ? 'left' : 'right'];
-  for (let i = 1; i < frames.length - 1; i++) {
-    const rawPose = frames[i]._rawPose;
-    if (!rawPose || rawPose.length < 29) continue;
+  // 5. Bare-kit soft cycling physics regularization (crank circle outlier repair + knee bone guard)
+  const physicsResult = applySoftCyclingPhysics(frames, width, height);
 
-    for (const joint of ['knee', 'ankle']) {
-      const prev = frames[i - 1].landmarks?.[joint];
-      const curr = frames[i].landmarks?.[joint];
-      const next = frames[i + 1].landmarks?.[joint];
-      const otherRaw = rawPose[otherIdx[joint]];
-      if (!prev || !curr || !next || !otherRaw || !Number.isFinite(otherRaw.x) || !Number.isFinite(otherRaw.y)) {
-        continue;
-      }
-      const neighborDist = Math.hypot(next.x - prev.x, next.y - prev.y);
-      if (neighborDist > 0.28) continue;
-
-      const midX = (prev.x + next.x) * 0.5;
-      const midY = (prev.y + next.y) * 0.5;
-      const dCurr = Math.hypot(curr.x - midX, curr.y - midY);
-      const otherX = clamp01(otherRaw.x);
-      const otherY = clamp01(otherRaw.y);
-      const dOther = Math.hypot(otherX - midX, otherY - midY);
-
-      if (dCurr > 0.11 && dOther < dCurr * 0.55 && dOther < 0.09) {
-        frames[i].landmarks[joint] = {
-          ...curr,
-          x: otherX,
-          y: otherY
-        };
-        if (joint === 'ankle' && frames[i].extraLandmarks) {
-          const oHeel = rawPose[otherIdx.heel];
-          const oFoot = rawPose[otherIdx.foot];
-          if (oHeel && Number.isFinite(oHeel.x) && Number.isFinite(oHeel.y)) {
-            frames[i].extraLandmarks.heel = { x: clamp01(oHeel.x), y: clamp01(oHeel.y), visibility: oHeel.visibility ?? 0.5 };
-          }
-          if (oFoot && Number.isFinite(oFoot.x) && Number.isFinite(oFoot.y)) {
-            frames[i].extraLandmarks.foot = { x: clamp01(oFoot.x), y: clamp01(oFoot.y), visibility: oFoot.visibility ?? 0.5 };
-          }
-        }
-      }
-    }
-  }
-
-  // 4. Spike-only 1-frame outlier guard before polynomial smoothing
+  // 6. Spike-only 1-frame outlier guard for upper-body joints before Savitzky-Golay
   for (let i = 1; i < frames.length - 1; i++) {
     for (const k of LANDMARK_ORDER) {
       const prev = frames[i - 1].landmarks?.[k];
@@ -629,7 +1178,7 @@ export async function finalizeSideViewClip(detections, width, height, fps, bikeT
     }
   }
 
-  // 5. Zero-Phase Quadratic Savitzky-Golay smoothing (0 ms lag, preserves BDC/TDC & hip bounce)
+  // 7. Zero-Phase Quadratic Savitzky-Golay smoothing (0 ms lag, preserves BDC/TDC & hip bounce)
   if (frames.length >= 5) {
     for (const k of LANDMARK_ORDER) {
       const win = JOINT_SG_WINDOW[k] || 5;
@@ -661,6 +1210,42 @@ export async function finalizeSideViewClip(detections, width, height, fps, bikeT
     }
   }
 
+  // 8. Sanity-checked Auto-Crank mm/px estimate from fitted crank radius
+  let autoScaleMmPerPx = null;
+  const cc = physicsResult.crankCircle;
+  const crankLen = Number.isFinite(crankLengthMm) && crankLengthMm >= 145 && crankLengthMm <= 190
+    ? crankLengthMm
+    : 172.5;
+  if (cc && cc.r >= 15 && cc.inlierRatio >= 0.55) {
+    const candMmPerPx = crankLen / cc.r;
+    const shinPxList = [];
+    for (const f of frames) {
+      const k = f.landmarks?.knee;
+      const a = f.landmarks?.ankle;
+      if (k && a) shinPxList.push(Math.hypot((a.x - k.x) * width, (a.y - k.y) * height));
+    }
+    const medShinPx = shinPxList.length
+      ? shinPxList.slice().sort((a, b) => a - b)[Math.floor(shinPxList.length / 2)]
+      : 0;
+    const shinEst = medShinPx >= 20 ? 420 / medShinPx : null;
+    if (!shinEst || (candMmPerPx >= shinEst * 0.55 && candMmPerPx <= shinEst * 1.75)) {
+      autoScaleMmPerPx = Math.round(candMmPerPx * 1000) / 1000;
+    }
+  }
+
+  const trackingStats = {
+    viterbiSwapsFixed: viterbiResult.swapsFixed,
+    kneeSwapsFixed: viterbiResult.kneeSwapsFixed,
+    ankleSwapsFixed: viterbiResult.ankleSwapsFixed,
+    physicsGlitchesFixed: physicsResult.glitchesFixed,
+    ankleOutliersFixed: physicsResult.ankleOutliersFixed,
+    kneeOutliersFixed: physicsResult.kneeOutliersFixed,
+    crankCircle: cc,
+    autoScaleMmPerPx,
+    autoScaleCrankMm: crankLen,
+    tapeStats
+  };
+
   const cleanFrames = frames.map(({ _rawPose, ...rest }) => rest);
   const summary = computeDynamicSummary(cleanFrames, bikeType, width, height, lockedFacing);
   const store = createFrameStore(cleanFrames);
@@ -673,12 +1258,15 @@ export async function finalizeSideViewClip(detections, width, height, fps, bikeT
     cameraSide: lockedSide,
     fps,
     summary,
+    crankCircle: cc,
+    trackingStats,
     ...store
   };
 }
 
 /**
- * High-Specificity HSV Yellow Painter's Tape Auto-Snap (H: 40°–70°, high S, adaptive V).
+ * High-Specificity Indoor-LED HSV + Chroma-Dominance + Connected-Component BFS Yellow Tape Auto-Snap
+ * (H: 34°–78°, S >= 0.34, adaptive V, min(R,G)-B >= 28, compact blob filter, temporal prediction with leash).
  */
 function rgbToHsv(r, g, b) {
   const rn = r / 255;
@@ -698,11 +1286,34 @@ function rgbToHsv(r, g, b) {
   return { h, s, v: max };
 }
 
-function snapSingleTapePoint(pt, ctx, w, h, radius) {
+function snapSingleTapePoint(pt, ctx, w, h, radius, predNorm = null) {
   if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return pt;
   try {
-    const cx = Math.round(pt.x * w);
-    const cy = Math.round(pt.y * h);
+    const anchorX = pt.x * w;
+    const anchorY = pt.y * h;
+    let searchX = anchorX;
+    let searchY = anchorY;
+    let predPxX = anchorX;
+    let predPxY = anchorY;
+
+    if (predNorm && Number.isFinite(predNorm.x) && Number.isFinite(predNorm.y)) {
+      predPxX = predNorm.x * w;
+      predPxY = predNorm.y * h;
+      const dx = predPxX - anchorX;
+      const dy = predPxY - anchorY;
+      const d = Math.hypot(dx, dy);
+      const maxShift = radius * 0.9;
+      if (d > maxShift && d > 1e-5) {
+        searchX = anchorX + (dx / d) * maxShift;
+        searchY = anchorY + (dy / d) * maxShift;
+      } else {
+        searchX = predPxX;
+        searchY = predPxY;
+      }
+    }
+
+    const cx = Math.round(searchX);
+    const cy = Math.round(searchY);
     const sx = Math.max(0, cx - radius);
     const sy = Math.max(0, cy - radius);
     const sw = Math.min(w - sx, radius * 2);
@@ -710,35 +1321,114 @@ function snapSingleTapePoint(pt, ctx, w, h, radius) {
     if (sw < 4 || sh < 4) return { ...pt };
 
     const data = ctx.getImageData(sx, sy, sw, sh).data;
-    let vSum = 0;
     const totalPx = sw * sh;
+    let vSum = 0;
     for (let i = 0; i < data.length; i += 4) {
       vSum += Math.max(data[i], data[i + 1], data[i + 2]) / 255;
     }
-    const adaptiveMinV = Math.max(0.45, Math.min(0.72, (vSum / Math.max(1, totalPx)) + 0.14));
+    const adaptiveMinV = Math.max(0.38, Math.min(0.66, (vSum / Math.max(1, totalPx)) + 0.09));
 
-    let wSumX = 0;
-    let wSumY = 0;
-    let weightTotal = 0;
-    let count = 0;
+    const mask = new Uint8Array(totalPx);
+    const weights = new Float32Array(totalPx);
+    let anyMatch = 0;
     for (let py = 0; py < sh; py++) {
+      const rowOff = py * sw;
       for (let px = 0; px < sw; px++) {
-        const idx = (py * sw + px) * 4;
-        const { h: hue, s: sat, v: val } = rgbToHsv(data[idx], data[idx + 1], data[idx + 2]);
-        if (hue >= 40 && hue <= 70 && sat >= 0.42 && val >= adaptiveMinV) {
-          const weight = sat * val;
-          wSumX += (sx + px) * weight;
-          wSumY += (sy + py) * weight;
-          weightTotal += weight;
-          count += 1;
+        const pIdx = rowOff + px;
+        const idx = pIdx * 4;
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+        if (Math.min(r, g) - b < 28) continue;
+        const { h: hue, s: sat, v: val } = rgbToHsv(r, g, b);
+        if (hue >= 34 && hue <= 78 && sat >= 0.34 && val >= adaptiveMinV) {
+          mask[pIdx] = 1;
+          weights[pIdx] = sat * val;
+          anyMatch += 1;
         }
       }
     }
-    if (count >= 12 && count <= totalPx * 0.30 && weightTotal > 0) {
+    if (anyMatch < 8) return { ...pt };
+
+    // Connected-component 4-neighbor BFS to isolate compact tape dot & reject strips/patches
+    const visited = new Uint8Array(totalPx);
+    const queue = new Int32Array(totalPx);
+    let bestComp = null;
+    let bestScore = -1;
+
+    for (let start = 0; start < totalPx; start++) {
+      if (!mask[start] || visited[start]) continue;
+      visited[start] = 1;
+      let qHead = 0;
+      let qTail = 0;
+      queue[qTail++] = start;
+
+      let count = 0;
+      let wSumX = 0;
+      let wSumY = 0;
+      let weightTotal = 0;
+      let minX = sw, maxX = -1, minY = sh, maxY = -1;
+
+      while (qHead < qTail) {
+        const cur = queue[qHead++];
+        const px = cur % sw;
+        const py = (cur - px) / sw;
+        const wt = weights[cur];
+        count += 1;
+        wSumX += (sx + px) * wt;
+        wSumY += (sy + py) * wt;
+        weightTotal += wt;
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minY) minY = py;
+        if (py > maxY) maxY = py;
+
+        if (px > 0 && mask[cur - 1] && !visited[cur - 1]) {
+          visited[cur - 1] = 1;
+          queue[qTail++] = cur - 1;
+        }
+        if (px + 1 < sw && mask[cur + 1] && !visited[cur + 1]) {
+          visited[cur + 1] = 1;
+          queue[qTail++] = cur + 1;
+        }
+        if (py > 0 && mask[cur - sw] && !visited[cur - sw]) {
+          visited[cur - sw] = 1;
+          queue[qTail++] = cur - sw;
+        }
+        if (py + 1 < sh && mask[cur + sw] && !visited[cur + sw]) {
+          visited[cur + sw] = 1;
+          queue[qTail++] = cur + sw;
+        }
+      }
+
+      if (count < 8 || count > totalPx * 0.25 || weightTotal <= 0) continue;
+      const compW = maxX - minX + 1;
+      const compH = maxY - minY + 1;
+      if (
+        (compW > sw * 0.68 && compW > compH * 2.5) ||
+        (compH > sh * 0.68 && compH > compW * 2.5)
+      ) {
+        continue;
+      }
+
+      const candCx = wSumX / weightTotal;
+      const candCy = wSumY / weightTotal;
+      // Leash final centroid strictly within range of MediaPipe anchor
+      if (Math.hypot(candCx - anchorX, candCy - anchorY) > radius * 1.45) continue;
+
+      const distToPred = Math.hypot(candCx - predPxX, candCy - predPxY);
+      const score = weightTotal / (1 + (distToPred / Math.max(4, radius)) * 1.8);
+      if (score > bestScore) {
+        bestScore = score;
+        bestComp = { x: candCx, y: candCy };
+      }
+    }
+
+    if (bestComp) {
       return {
         ...pt,
-        x: clamp01((wSumX / weightTotal) / w),
-        y: clamp01((wSumY / weightTotal) / h),
+        x: clamp01(bestComp.x / w),
+        y: clamp01(bestComp.y / h),
         tapeLocked: true
       };
     }
@@ -746,26 +1436,44 @@ function snapSingleTapePoint(pt, ctx, w, h, radius) {
   return { ...pt };
 }
 
-export function refineYellowTapeMarkers(landmarks, canvasEl, extraLandmarks = null, { roiPx = null } = {}) {
+export function refineYellowTapeMarkers(landmarks, canvasEl, extraLandmarks = null, {
+  roiPx = null,
+  prevLandmarks = null,
+  prevVel = null
+} = {}) {
   if (!landmarks || !canvasEl || typeof canvasEl.getContext !== 'function') return landmarks;
   const w = canvasEl.width;
   const h = canvasEl.height;
   if (!w || !h) return landmarks;
   const ctx = canvasEl.getContext('2d', { willReadFrequently: true });
-  const radius = Number.isFinite(roiPx) && roiPx >= 6 ? Math.round(roiPx) : Math.max(10, Math.round(Math.min(w, h) * 0.026));
-  const out = {};
+  const minDim = Math.min(w, h);
+  const getRadius = (k) => {
+    if (Number.isFinite(roiPx) && roiPx >= 6) return Math.round(roiPx);
+    if (k === 'hip' || k === 'foot') return Math.max(12, Math.round(minDim * 0.045));
+    return Math.max(10, Math.round(minDim * 0.038));
+  };
+  const getPred = (k) => {
+    const prevPt = prevLandmarks?.[k];
+    if (!prevPt?.tapeLocked) return null;
+    const v = prevVel?.[k];
+    if (v && Number.isFinite(v.vx) && Number.isFinite(v.vy)) {
+      return { x: prevPt.x + v.vx, y: prevPt.y + v.vy };
+    }
+    return { x: prevPt.x, y: prevPt.y };
+  };
 
+  const out = {};
   for (const k of LANDMARK_ORDER) {
     const pt = landmarks[k];
     if (!pt) continue;
     if (k === 'hip' || k === 'knee' || k === 'ankle') {
-      out[k] = snapSingleTapePoint(pt, ctx, w, h, radius);
+      out[k] = snapSingleTapePoint(pt, ctx, w, h, getRadius(k), getPred(k));
     } else {
       out[k] = { ...pt };
     }
   }
   if (extraLandmarks && extraLandmarks.foot) {
-    extraLandmarks.foot = snapSingleTapePoint(extraLandmarks.foot, ctx, w, h, radius);
+    extraLandmarks.foot = snapSingleTapePoint(extraLandmarks.foot, ctx, w, h, getRadius('foot'), getPred('foot'));
   }
   return out;
 }
@@ -778,9 +1486,12 @@ export async function analyzeCapturedFrames(rawFrames, width, height, poseServic
   fps = 30,
   bikeType = 'indoor_trainer',
   enableTapeSnap = false,
+  crankLengthMm = 172.5,
   cameraRollDeg = null,
+  signal = null,
   onProgress
 } = {}) {
+  throwIfAborted(signal);
   const usable = rawFrames.filter((rf) => rf && (rf.blob || rf.image || rf.trackImage));
   const selected =
     usable.length > 210
@@ -791,12 +1502,14 @@ export async function analyzeCapturedFrames(rawFrames, width, height, poseServic
   const total = selected.length;
 
   for (let i = 0; i < total; i++) {
+    throwIfAborted(signal);
     const rf = selected[i];
     let bmp = null;
     let img = rf.image || rf.trackImage || null;
     try {
       if (!img && rf.blob) {
         bmp = await decodeBlobToBitmap(rf.blob);
+        throwIfAborted(signal);
         img = bmp;
       }
       if (!img) continue;
@@ -807,6 +1520,7 @@ export async function analyzeCapturedFrames(rawFrames, width, height, poseServic
         resetVideoTrack: i === 0,
         maxDim: 640
       });
+      throwIfAborted(signal);
       if (res && (res.status === 'SNAPPED_HIGH' || res.status === 'SNAPPED_CHECK') && res.landmarks) {
         detections.push({ timeSec: rf.timeSec ?? i / fps, blob: rf.blob || null, image: rf.image || rf.trackImage || null, res });
       }
@@ -818,11 +1532,16 @@ export async function analyzeCapturedFrames(rawFrames, width, height, poseServic
     if (onProgress) onProgress((i + 1) / Math.max(1, total), i + 1, total);
   }
 
+  throwIfAborted(signal);
   if (detections.length < 3) {
     throw new Error('Could not detect a clear side-view cyclist across enough frames. Ensure your full body is inside the framing guide.');
   }
 
-  const clip = await finalizeSideViewClip(detections, width, height, fps, bikeType, { enableTapeSnap });
+  const clip = await finalizeSideViewClip(detections, width, height, fps, bikeType, {
+    enableTapeSnap,
+    crankLengthMm,
+    signal
+  });
   clip.cameraRollDeg = Number.isFinite(cameraRollDeg) ? cameraRollDeg : null;
   return clip;
 }
@@ -893,8 +1612,10 @@ export async function analyzeRearViewFrames(rawFrames, poseService, {
   fps = 30,
   bikeType = 'road_endurance',
   cameraRollDeg = null,
+  signal = null,
   onProgress
 } = {}) {
+  throwIfAborted(signal);
   const hipTilts = [];
   const leftKneeMmSamples = [];
   const rightKneeMmSamples = [];
@@ -910,12 +1631,14 @@ export async function analyzeRearViewFrames(rawFrames, poseService, {
 
   try {
     for (let i = 0; i < total; i++) {
+      throwIfAborted(signal);
       const rf = rawFrames[i];
       let bmp = null;
       let img = rf.image || rf.trackImage || null;
       try {
         if (!img && rf.blob) {
           bmp = await decodeBlobToBitmap(rf.blob);
+          throwIfAborted(signal);
           img = bmp;
         }
         if (!img) continue;
@@ -926,6 +1649,7 @@ export async function analyzeRearViewFrames(rawFrames, poseService, {
           resetVideoTrack: i === 0,
           maxDim: 512
         });
+        throwIfAborted(signal);
         const pose = res?.rawPose;
         if (Array.isArray(pose) && pose.length >= 29) {
           rawPoses.push(pose);
@@ -1099,11 +1823,14 @@ export async function analyzeRearViewFile(fileOrBlob, poseService, {
   fps = 30,
   maxSeconds = 7,
   bikeType = 'road_endurance',
+  signal = null,
   onProgress
 } = {}) {
+  throwIfAborted(signal);
   const { rawFrames, fps: effectiveFps } = await extractVideoFrames30fps(fileOrBlob, {
     fps,
     maxSeconds,
+    signal,
     onExtractProgress: (ratio) => {
       if (onProgress) onProgress(ratio * 0.25, Math.round(ratio * rawCountHint(maxSeconds, fps)), rawCountHint(maxSeconds, fps));
     }
@@ -1111,6 +1838,7 @@ export async function analyzeRearViewFile(fileOrBlob, poseService, {
   return await analyzeRearViewFrames(rawFrames, poseService, {
     fps: effectiveFps,
     bikeType,
+    signal,
     onProgress: (ratio, cur, total) => {
       if (onProgress) onProgress(0.25 + ratio * 0.75, cur, total);
     }
@@ -1136,7 +1864,7 @@ function seekVideo(video, timeSec) {
  * Generate a 210-frame (7.0 s @ 30 fps, ~9.5 steady pedal revolutions @ ~81 RPM) dynamic demo
  * sharing ONE pre-rendered backdrop canvas for instant load and minimal RAM.
  */
-export function createDynamicDemoClip(bikeType = 'indoor_trainer', backdropImg = null) {
+export function createDynamicDemoClip(bikeType = 'indoor_trainer', backdropImg = null, crankLengthMm = 172.5) {
   const w = backdropImg ? (backdropImg.naturalWidth || backdropImg.width || 960) : 640;
   const h = backdropImg ? (backdropImg.naturalHeight || backdropImg.height || 536) : 420;
   const totalFrames = 210;
@@ -1213,6 +1941,38 @@ export function createDynamicDemoClip(bikeType = 'indoor_trainer', backdropImg =
   }
 
   const summary = computeDynamicSummary(frames, bikeType, w, h, true);
+  const demoCircleRaw = fitCrankCircle(
+    frames.map((f) => ({ x: f.landmarks.ankle.x * w, y: f.landmarks.ankle.y * h }))
+  );
+  const crankCircle = demoCircleRaw
+    ? {
+        ...demoCircleRaw,
+        cxNorm: demoCircleRaw.cx / Math.max(1, w),
+        cyNorm: demoCircleRaw.cy / Math.max(1, h),
+        rNormX: demoCircleRaw.r / Math.max(1, w),
+        rNormY: demoCircleRaw.r / Math.max(1, h),
+        width: w,
+        height: h
+      }
+    : null;
+  const crankLen = Number.isFinite(crankLengthMm) && crankLengthMm >= 145 && crankLengthMm <= 190
+    ? crankLengthMm
+    : 172.5;
+  const autoScaleMmPerPx = crankCircle && crankCircle.r >= 15 && crankCircle.inlierRatio >= 0.55
+    ? Math.round((crankLen / crankCircle.r) * 1000) / 1000
+    : null;
+  const trackingStats = {
+    viterbiSwapsFixed: 0,
+    kneeSwapsFixed: 0,
+    ankleSwapsFixed: 0,
+    physicsGlitchesFixed: 0,
+    ankleOutliersFixed: 0,
+    kneeOutliersFixed: 0,
+    crankCircle,
+    autoScaleMmPerPx,
+    autoScaleCrankMm: crankLen,
+    tapeStats: null
+  };
   const store = createFrameStore(frames);
   return {
     frames,
@@ -1221,6 +1981,8 @@ export function createDynamicDemoClip(bikeType = 'indoor_trainer', backdropImg =
     facingRight: true,
     fps,
     summary,
+    crankCircle,
+    trackingStats,
     ...store
   };
 }

@@ -81,6 +81,7 @@ self.addEventListener('message', async (event) => {
         outputSegmentationMasks: false,
       };
 
+      let activeDelegate = null;
       if (hasWorkerWebGL2()) {
         try {
           landmarker = await PoseLandmarker.createFromOptions(fileset, {
@@ -90,8 +91,10 @@ self.addEventListener('message', async (event) => {
               delegate: 'GPU',
             },
           });
+          activeDelegate = 'GPU';
         } catch {
           landmarker = null;
+          activeDelegate = null;
         }
       }
 
@@ -103,12 +106,13 @@ self.addEventListener('message', async (event) => {
             delegate: 'CPU',
           },
         });
+        activeDelegate = 'CPU';
       }
       currentRunningMode = 'IMAGE';
       lastVideoTimestampMs = -1;
       videoClockOffsetMs = 0;
 
-      self.postMessage({ id, type: 'init:ok' });
+      self.postMessage({ id, type: 'init:ok', delegate: activeDelegate });
       return;
     }
 

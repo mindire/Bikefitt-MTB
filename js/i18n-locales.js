@@ -524,7 +524,23 @@ export const UI_STRINGS = {
     tapeStep4Text: 'Place square #4 on the outer shoe over the ball of the foot directly above the pedal axle for foot pitch & ankling.',
     tapeStep5Pill: 'Rear',
     tapeStep5Title: 'Optional Rear-View Tape Dots',
-    tapeStep5Text: 'For 7s rear-view capture: tape left/right lower-back dimples (PSIS), knee backs, Achilles, and 2 vertical dots on seatpost.'
+    tapeStep5Text: 'For 7s rear-view capture: tape left/right lower-back dimples (PSIS), knee backs, Achilles, and 2 vertical dots on seatpost.',
+
+    // v30 Tracking Quality, Cancel/ETA & Auto-Crank
+    cancelAnalysisBtn: 'Cancel',
+    etaSecPrefix: '~{sec}s left',
+    etaWarmupTxt: 'Warming AI…',
+    toastAnalysisCancelled: 'Video analysis cancelled.',
+    propagateMovingLabel: 'Also apply Knee / Ankle pin adjustments to all 210 frames',
+    qEnginePill: '{model} · {delegate}',
+    qCrankFit: 'Crank fit {pct}%',
+    qSwapsFixed: 'Viterbi: {count} swaps fixed',
+    qGlitchesFixed: 'Glitches fixed: {count}',
+    qCleanTrack: 'Clean lock',
+    qAutoCrankScale: 'Auto scale ({mm})',
+    qManualScale: 'Manual scale ({mm})',
+    qTapeLock: 'Tape Lock {pct}%',
+    calSrcAutoCrank: 'Auto Crank ({mm})'
   },
 
   nl: {
@@ -1021,7 +1037,22 @@ export const UI_STRINGS = {
     tapeStep4Text: 'Plak stip #4 op de buitenzijde van de schoen bij het 5e middenvoetsbeentje boven de pedaalas voor enkeling & voethoek.',
     tapeStep5Pill: 'Achter',
     tapeStep5Title: 'Optionele Achteropname (Tape)',
-    tapeStep5Text: 'Voor de 7s achteropname: plak links/rechts onderrugkuiltjes (PSIS), knieholtes, achillespezen en 2 stippen recht boven elkaar op de zadelpen.'
+    tapeStep5Text: 'Voor de 7s achteropname: plak links/rechts onderrugkuiltjes (PSIS), knieholtes, achillespezen en 2 stippen recht boven elkaar op de zadelpen.',
+
+    cancelAnalysisBtn: 'Annuleer',
+    etaSecPrefix: '~{sec}s over',
+    etaWarmupTxt: 'AI laden…',
+    toastAnalysisCancelled: 'Videoanalyse geannuleerd.',
+    propagateMovingLabel: 'Knie- / Enkelpinnen ook op alle 210 frames toepassen',
+    qEnginePill: '{model} · {delegate}',
+    qCrankFit: 'Crankcirkel {pct}%',
+    qSwapsFixed: 'Viterbi: {count} wissels hersteld',
+    qGlitchesFixed: 'Piekjes hersteld: {count}',
+    qCleanTrack: 'Zuivere tracking',
+    qAutoCrankScale: 'Autoschaal ({mm})',
+    qManualScale: 'Handschaal ({mm})',
+    qTapeLock: 'Tape-lock {pct}%',
+    calSrcAutoCrank: 'Auto-Crank ({mm})'
   },
 
   de: {
@@ -1518,7 +1549,22 @@ export const UI_STRINGS = {
     tapeStep4Text: 'Klebe Punkt #4 außen auf den Radschuh am Fußballen direkt über der Pedalachse für Fußneigung & Knöchelhub.',
     tapeStep5Pill: 'Heck',
     tapeStep5Title: 'Optionale Heckansicht (Tape)',
-    tapeStep5Text: 'Für die 7s-Heckaufnahme: linkes/rechtes Lendengrübchen (PSIS), Kniekehlen, Achillessehnen & 2 senkrechte Punkte an der Sattelstütze.'
+    tapeStep5Text: 'Für die 7s-Heckaufnahme: linkes/rechtes Lendengrübchen (PSIS), Kniekehlen, Achillessehnen & 2 senkrechte Punkte an der Sattelstütze.',
+
+    cancelAnalysisBtn: 'Abbrechen',
+    etaSecPrefix: '~{sec}s Rest',
+    etaWarmupTxt: 'KI lädt…',
+    toastAnalysisCancelled: 'Videoanalyse abgebrochen.',
+    propagateMovingLabel: 'Knie-/Knöchel-Korrekturen auch auf alle 210 Frames anwenden',
+    qEnginePill: '{model} · {delegate}',
+    qCrankFit: 'Kurbel-Fit {pct}%',
+    qSwapsFixed: 'Viterbi: {count} korr.',
+    qGlitchesFixed: 'Ausreißer korr.: {count}',
+    qCleanTrack: 'Sauberes Tracking',
+    qAutoCrankScale: 'Auto-Skala ({mm})',
+    qManualScale: 'Manuelle Skala ({mm})',
+    qTapeLock: 'Tape-Lock {pct}%',
+    calSrcAutoCrank: 'Auto-Kurbel ({mm})'
   },
 
   fr: {
@@ -2015,7 +2061,22 @@ export const UI_STRINGS = {
     tapeStep4Text: 'Placez le repère #4 sur le côté de la chaussure au niveau de l’axe de pédale pour mesurer le déroulé de cheville.',
     tapeStep5Pill: 'Arrière',
     tapeStep5Title: 'Repères Optionnels Vue Arrière',
-    tapeStep5Text: 'Pour la capture 7s arrière : fossettes lombaires (PSIS), creux des genoux, tendons d’Achille et 2 repères verticaux sur la tige de selle.'
+    tapeStep5Text: 'Pour la capture 7s arrière : fossettes lombaires (PSIS), creux des genoux, tendons d’Achille et 2 repères verticaux sur la tige de selle.',
+
+    cancelAnalysisBtn: 'Annuler',
+    etaSecPrefix: '~{sec}s rest.',
+    etaWarmupTxt: 'Chargement IA…',
+    toastAnalysisCancelled: 'Analyse vidéo annulée.',
+    propagateMovingLabel: 'Appliquer aussi les ajustements Genou / Cheville aux 210 images',
+    qEnginePill: '{model} · {delegate}',
+    qCrankFit: 'Cercle péd. {pct}%',
+    qSwapsFixed: 'Viterbi : {count} corr.',
+    qGlitchesFixed: 'Pics corr. : {count}',
+    qCleanTrack: 'Suivi net',
+    qAutoCrankScale: 'Échelle auto ({mm})',
+    qManualScale: 'Échelle manuelle ({mm})',
+    qTapeLock: 'Repères {pct}%',
+    calSrcAutoCrank: 'Manivelle auto ({mm})'
   },
 
   es: {
@@ -2512,7 +2573,22 @@ export const UI_STRINGS = {
     tapeStep4Text: 'Coloca el cuadro #4 en el lateral de la zapatilla a la altura del eje del pedal para medir inclinación del pie.',
     tapeStep5Pill: 'Trasera',
     tapeStep5Title: 'Puntos Opcionales Vista Trasera',
-    tapeStep5Text: 'Para vídeo trasero 7s: hoyuelos lumbares (PSIS), detrás de rodillas, tendones de Aquiles y 2 puntos verticales en la tija.'
+    tapeStep5Text: 'Para vídeo trasero 7s: hoyuelos lumbares (PSIS), detrás de rodillas, tendones de Aquiles y 2 puntos verticales en la tija.',
+
+    cancelAnalysisBtn: 'Cancelar',
+    etaSecPrefix: '~{sec}s rest.',
+    etaWarmupTxt: 'Cargando IA…',
+    toastAnalysisCancelled: 'Análisis de vídeo cancelado.',
+    propagateMovingLabel: 'Aplicar también ajustes de Rodilla / Tobillo a los 210 fotogramas',
+    qEnginePill: '{model} · {delegate}',
+    qCrankFit: 'Órbita biela {pct}%',
+    qSwapsFixed: 'Viterbi: {count} corr.',
+    qGlitchesFixed: 'Saltos corr.: {count}',
+    qCleanTrack: 'Seguimiento limpio',
+    qAutoCrankScale: 'Escala auto ({mm})',
+    qManualScale: 'Escala manual ({mm})',
+    qTapeLock: 'Cinta {pct}%',
+    calSrcAutoCrank: 'Biela auto ({mm})'
   }
 };
 

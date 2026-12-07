@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="VeloFit" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-180.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
-  <link rel="stylesheet" href="./css/styles.css?v=29" />
+  <link rel="stylesheet" href="./css/styles.css?v=30" />
 </head>
 <body>
   <div class="vf-shell">
@@ -263,9 +263,14 @@
             </button>
 
             <div id="video-progress-wrap" class="vf-stack-sm vf-hidden">
-              <div class="vf-row-between">
+              <div class="vf-row-between vf-wrap" style="gap:0.4rem;">
                 <span id="video-progress-text" class="vf-card-subtitle" data-i18n="analyzingDefaultText">Analyzing video frames on-device…</span>
-                <span id="video-progress-pct" class="vf-mono vf-tabular">0%</span>
+                <div class="vf-row" style="gap:0.45rem;align-items:center;">
+                  <span id="video-progress-engine" class="vf-badge vf-badge--muted vf-mono vf-hidden"></span>
+                  <span id="video-progress-eta" class="vf-card-subtitle vf-mono vf-tabular"></span>
+                  <span id="video-progress-pct" class="vf-mono vf-tabular">0%</span>
+                  <button id="cancel-video-analysis-btn" type="button" class="vf-btn vf-btn--ghost vf-btn--sm" data-i18n="cancelAnalysisBtn">Cancel</button>
+                </div>
               </div>
               <div class="vf-progress">
                 <div id="video-progress-bar" class="vf-progress-bar" style="width:0%"></div>
@@ -432,6 +437,7 @@
               </div>
               <span id="video-findings-meta" class="vf-card-subtitle vf-mono" style="font-size:0.74rem;"></span>
             </div>
+            <div id="tracking-quality-strip" data-testid="tracking-quality-strip" class="vf-quality-strip vf-hidden"></div>
             <div id="video-findings-list" class="vf-stack-sm"></div>
             <!-- 5-Tile Dynamic Kinematics Readout -->
             <div id="dynamic-metrics-strip" class="vf-metric-grid vf-hidden"></div>
@@ -484,6 +490,14 @@
                   </div>
                 </div>
               </div>
+
+              <label class="vf-switch-row vf-propagate-row vf-hidden" id="pin-propagate-moving-row" for="pin-propagate-moving-toggle">
+                <span class="vf-card-subtitle" data-i18n="propagateMovingLabel">Also apply Knee / Ankle pin adjustments to all 210 frames</span>
+                <span class="vf-switch">
+                  <input id="pin-propagate-moving-toggle" type="checkbox" class="vf-switch-input" />
+                  <span class="vf-switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
 
               <!-- Live 5-Angle Readouts -->
               <div id="live-angles-grid" class="vf-live-angles"></div>
@@ -1173,6 +1187,6 @@
   <!-- Toast Notification Region -->
   <div id="toast-region" class="vf-toast-region" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/app.js?v=29"></script>
+  <script type="module" src="./js/app.js?v=30"></script>
 </body>
 </html>

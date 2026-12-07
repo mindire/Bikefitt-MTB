@@ -144,11 +144,34 @@ export function computeBikeCalibration({
  */
 export function mergeBikeCalibration(existing, next) {
   if (!next) return existing || null;
+  if (next.mode === 'auto_crank') {
+    if (existing?.mmPerPx > 0 && existing?.scaleMode && existing.scaleMode !== 'auto_crank') {
+      return existing;
+    }
+    if (existing?.hasAutoLevel) {
+      return {
+        ...next,
+        mode: 'auto_crank+level',
+        scaleMode: 'auto_crank',
+        levelP1: existing.levelP1 || existing.p1 || null,
+        levelP2: existing.levelP2 || existing.p2 || null,
+        tiltRad: existing.tiltRad || 0,
+        tiltDeg: existing.tiltDeg || 0,
+        hasAutoLevel: true
+      };
+    }
+    return {
+      ...next,
+      mode: 'auto_crank',
+      scaleMode: 'auto_crank'
+    };
+  }
   if (!existing || next.mode === 'axles') return next;
   if (next.mode === 'level') {
+    const scaleKey = existing.scaleMode || (existing.mode !== 'level' ? existing.mode : null);
     return {
       ...existing,
-      mode: existing.mmPerPx > 0 ? `${existing.scaleMode || existing.mode}+level` : 'level',
+      mode: existing.mmPerPx > 0 && scaleKey ? `${scaleKey}+level` : 'level',
       levelP1: next.p1,
       levelP2: next.p2,
       p1: existing.scaleP1 || next.p1,
@@ -158,7 +181,7 @@ export function mergeBikeCalibration(existing, next) {
       hasAutoLevel: true
     };
   }
-  // Rim or Crank scale preserving existing decoupled Floor Level if present
+  // Rim or Crank scale preserves decoupled Floor Level while replacing auto_crank if active
   if (existing.hasAutoLevel) {
     return {
       ...next,
@@ -453,7 +476,7 @@ export function computeFitConfidence({
     factors.push({ key: 'no_markers', params: {}, label: 'Tape markers or loupe check (+15)', pts: 0, met: false });
   }
 
-  if (calibration?.mmPerPx > 0) {
+  if (calibration?.mmPerPx > 0 && calibration?.scaleMode !== 'auto_crank') {
     score += 10;
     factors.push({ key: 'calibrated', params: {}, label: 'Bike-plane scale calibrated', pts: 10, met: true });
   } else {

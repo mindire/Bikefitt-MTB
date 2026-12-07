@@ -43,13 +43,13 @@ import {
   generateRecommendations,
   mergeBikeCalibration,
   mirrorLandmarks
-} from './biomechanics.js?v=28';
+} from './biomechanics.js?v=30';
 import { createDemoRider, getDefaultLandmarks } from './demo-generator.js';
-import { POSE_STATES, createPoseService } from './pose-service.js?v=29';
+import { POSE_STATES, createPoseService } from './pose-service.js?v=30';
 import { compressPhotoForStorage, storage } from './storage.js?v=25';
-import { createCanvasEditor, loadNormalizedImage } from './canvas-editor.js?v=29';
-import { createCameraController } from './camera.js?v=29';
-import { createHistoryController } from './history-ui.js?v=29';
+import { createCanvasEditor, loadNormalizedImage } from './canvas-editor.js?v=30';
+import { createCameraController } from './camera.js?v=30';
+import { createHistoryController } from './history-ui.js?v=30';
 import {
   analyzeCapturedFrames,
   analyzeRearViewFile,
@@ -60,14 +60,14 @@ import {
   drawDynamicFrame,
   drawSanityWaveform,
   refineYellowTapeMarkers
-} from './video-analyzer.js?v=29';
+} from './video-analyzer.js?v=30';
 import {
   mountTapeVideoGuide,
   renderInteractivePainMap,
   renderPainZoneSvg,
   renderPaintersTapeSvg,
   renderPinGuideSvg
-} from './diagrams.js?v=29';
+} from './diagrams.js?v=30';
 import {
   applyDomTranslations,
   detectInitialLang,
@@ -87,7 +87,7 @@ import {
   tPainBadgeLabel,
   tProtocol,
   tScoreHeadline
-} from './i18n.js?v=29';
+} from './i18n.js?v=30';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -192,10 +192,85 @@ function setHighAccuracyMode(enabled) {
   });
 }
 
+const FIXED_ANCHOR_KEYS = new Set(['hip', 'shoulder', 'elbow', 'wrist']);
+let activeAnalysisController = null;
+let dynamicUndoPropagationStack = [];
+
 setHighAccuracyMode(initialAiPrefs.heavy);
 let canvasEditor = null;
 let cameraCtrl = null;
 let historyCtrl = null;
+
+function beginVideoAnalysisUi() {
+  if (activeAnalysisController) {
+    try { activeAnalysisController.abort(); } catch (_) {}
+  }
+  const controller = new AbortController();
+  activeAnalysisController = controller;
+
+  const progWrap = document.getElementById('video-progress-wrap');
+  const progBar = document.getElementById('video-progress-bar');
+  const progPct = document.getElementById('video-progress-pct');
+  const progTxt = document.getElementById('video-progress-text');
+  const progEta = document.getElementById('video-progress-eta');
+  const progEng = document.getElementById('video-progress-engine');
+
+  if (progWrap) progWrap.classList.remove('vf-hidden');
+  if (progBar) progBar.style.width = '0%';
+  if (progPct) progPct.textContent = '0%';
+  if (progTxt) progTxt.textContent = t('analyzingDefaultText');
+  if (progEta) progEta.textContent = t('etaWarmupTxt');
+
+  const updateEngineBadge = () => {
+    if (!progEng) return;
+    const info = poseService?.getModelInfo?.();
+    if (info?.delegate) {
+      const modelShort = info.isHeavy ? 'AI Pro' : 'AI Fast';
+      progEng.textContent = t('qEnginePill', { model: modelShort, delegate: info.delegate });
+      progEng.classList.remove('vf-hidden');
+    } else {
+      progEng.classList.add('vf-hidden');
+    }
+  };
+  updateEngineBadge();
+
+  let trackStartMs = 0;
+  let trackStartCur = 0;
+
+  return {
+    signal: controller.signal,
+    updateProgress(ratio, cur, total, labelText, { isTrackingPhase = true } = {}) {
+      if (activeAnalysisController !== controller) return;
+      const pct = Math.max(0, Math.min(100, Math.round(ratio * 100)));
+      if (progBar) progBar.style.width = `${pct}%`;
+      if (progPct) progPct.textContent = `${pct}%`;
+      if (progTxt && labelText) progTxt.textContent = labelText;
+      updateEngineBadge();
+      if (progEta) {
+        if (isTrackingPhase && cur >= 2 && total > cur) {
+          const now = performance.now();
+          if (!trackStartMs) {
+            trackStartMs = now;
+            trackStartCur = cur;
+          } else if (cur > trackStartCur) {
+            const elapsedSec = (now - trackStartMs) / 1000;
+            const rate = (cur - trackStartCur) / Math.max(0.05, elapsedSec);
+            const secLeft = Math.max(1, Math.round((total - cur) / Math.max(0.1, rate)));
+            progEta.textContent = t('etaSecPrefix', { sec: secLeft });
+          }
+        } else {
+          progEta.textContent = t('etaWarmupTxt');
+        }
+      }
+    },
+    finish() {
+      if (activeAnalysisController === controller) {
+        activeAnalysisController = null;
+        if (progWrap) progWrap.classList.add('vf-hidden');
+      }
+    }
+  };
+}
 
 // =========================================================================
 // TOAST NOTIFICATIONS
@@ -530,6 +605,69 @@ function recomputeDynamicSummary() {
   renderVideoFindingsCard();
 }
 
+function renderTrackingQualityStrip(clip = state.dynamicClip) {
+  const strip = document.getElementById('tracking-quality-strip');
+  if (!strip) return;
+  if (!clip) {
+    strip.classList.add('vf-hidden');
+    strip.innerHTML = '';
+    return;
+  }
+
+  const ts = clip.trackingStats || {};
+  const pills = [];
+
+  // 1. Engine / Delegate pill
+  const info = poseService?.getModelInfo?.();
+  if (info?.delegate) {
+    const modelShort = info.isHeavy ? 'AI Pro' : 'AI Fast';
+    pills.push(`<span class="vf-q-pill">${escapeHtml(t('qEnginePill', { model: modelShort, delegate: info.delegate }))}</span>`);
+  } else {
+    pills.push(`<span class="vf-q-pill">${escapeHtml(t('qEnginePill', { model: 'Demo', delegate: `${clip.fps || 30}fps` }))}</span>`);
+  }
+
+  // 2. Crank circle fit %
+  if (ts.crankCircle && Number.isFinite(ts.crankCircle.inlierRatio)) {
+    const fitPct = Math.round(ts.crankCircle.inlierRatio * 100);
+    const cls = fitPct >= 80 ? 'vf-q-pill--ok' : fitPct >= 55 ? '' : 'vf-q-pill--warn';
+    pills.push(`<span class="vf-q-pill ${cls}">${escapeHtml(t('qCrankFit', { pct: fitPct }))}</span>`);
+  }
+
+  // 3. Viterbi swaps & physics glitches repaired
+  const swaps = ts.viterbiSwapsFixed || 0;
+  const glitches = ts.physicsGlitchesFixed || 0;
+  if (swaps > 0) {
+    pills.push(`<span class="vf-q-pill vf-q-pill--accent">${escapeHtml(t('qSwapsFixed', { count: swaps }))}</span>`);
+  }
+  if (glitches > 0) {
+    pills.push(`<span class="vf-q-pill vf-q-pill--accent">${escapeHtml(t('qGlitchesFixed', { count: glitches }))}</span>`);
+  }
+  if (swaps === 0 && glitches === 0) {
+    pills.push(`<span class="vf-q-pill vf-q-pill--ok">${escapeHtml(t('qCleanTrack'))}</span>`);
+  }
+
+  // 4. Scale source pill
+  const cal = state.calibration;
+  if (cal?.mmPerPx > 0) {
+    const isAuto = cal.scaleMode === 'auto_crank' || cal.mode === 'auto_crank';
+    const refTxt = formatMm(cal.referenceMm || ts.autoScaleCrankMm || state.crankLengthMm || 172.5, state.units);
+    const label = isAuto
+      ? t('qAutoCrankScale', { mm: refTxt })
+      : t('qManualScale', { mm: refTxt });
+    pills.push(`<span class="vf-q-pill ${isAuto ? 'vf-q-pill--accent' : 'vf-q-pill--ok'}">${escapeHtml(label)}</span>`);
+  }
+
+  // 5. Tape Lock % (only when yellow tape tracking enabled/active)
+  if (ts.tapeStats && Number.isFinite(ts.tapeStats.overallPct)) {
+    const tPct = ts.tapeStats.overallPct;
+    const tCls = tPct >= 75 ? 'vf-q-pill--ok' : 'vf-q-pill--warn';
+    pills.push(`<span class="vf-q-pill ${tCls}">${escapeHtml(t('qTapeLock', { pct: tPct }))}</span>`);
+  }
+
+  strip.innerHTML = pills.join('');
+  strip.classList.remove('vf-hidden');
+}
+
 function updateCalibrationUi() {
   const statusEl = document.getElementById('cal-status-text');
   const readoutEl = document.getElementById('cal-readout-pill');
@@ -541,6 +679,7 @@ function updateCalibrationUi() {
     readoutEl.textContent = t('calReadoutBadge', { scale: scaleTxt, tilt: tiltTxt });
     readoutEl.className = `vf-badge ${cal ? 'vf-badge--accent' : 'vf-badge--muted'} vf-mono vf-tabular`;
   }
+  renderTrackingQualityStrip();
   if (!statusEl) return;
   if (cal) {
     const parts = [];
@@ -550,11 +689,13 @@ function updateCalibrationUi() {
     if (cal.mmPerPx > 0) {
       const refMmTxt = formatMm(cal.referenceMm, state.units);
       const src =
-        cal.scaleMode === 'rim' || cal.mode === 'rim'
-          ? t('calSrcRim', { mm: refMmTxt })
-          : cal.scaleMode === 'crank' || cal.mode === 'crank'
-            ? t('calSrcCrank', { mm: refMmTxt })
-            : t('calSrcWheelbase', { mm: refMmTxt });
+        cal.scaleMode === 'auto_crank' || cal.mode === 'auto_crank'
+          ? t('calSrcAutoCrank', { mm: refMmTxt })
+          : cal.scaleMode === 'rim' || cal.mode === 'rim'
+            ? t('calSrcRim', { mm: refMmTxt })
+            : cal.scaleMode === 'crank' || cal.mode === 'crank'
+              ? t('calSrcCrank', { mm: refMmTxt })
+              : t('calSrcWheelbase', { mm: refMmTxt });
       parts.push(`${cal.mmPerPx.toFixed(2)} mm/px (${src})`);
     }
     statusEl.innerHTML = `<strong style="color:var(--color-accent);">${escapeHtml(t('calCalibratedPrefix'))}</strong> ${escapeHtml(parts.join(' · '))}`;
@@ -668,10 +809,15 @@ async function ingestRealPhoto(source) {
     state.dynamicClip = null;
     state.calibration = null;
     state.usedTapeSnap = false;
+    dynamicUndoPropagationStack = [];
     updateCalibrationUi();
     document.getElementById('dynamic-video-panel')?.classList.add('vf-hidden');
     document.getElementById('dynamic-metrics-strip')?.classList.add('vf-hidden');
     document.getElementById('video-findings-card')?.classList.add('vf-hidden');
+    document.getElementById('tracking-quality-strip')?.classList.add('vf-hidden');
+    document.getElementById('pin-propagate-moving-row')?.classList.add('vf-hidden');
+    const propChk = document.getElementById('pin-propagate-moving-toggle');
+    if (propChk) propChk.checked = false;
     const manDrawer = document.getElementById('manual-adjust-drawer');
     if (manDrawer) manDrawer.open = true;
     const calDrawer = document.getElementById('calibration-drawer');
@@ -700,6 +846,7 @@ async function ingestRealPhoto(source) {
         isDynamic: false,
         facingRight: state.facingRight,
         calibration: null,
+        crankCircle: null,
         clearUndo: true
       });
     }
@@ -798,10 +945,15 @@ async function loadDemo(kind = 'road', navigate = true) {
   state.dynamicClip = null;
   state.calibration = null;
   state.usedTapeSnap = false;
+  dynamicUndoPropagationStack = [];
   updateCalibrationUi();
   document.getElementById('dynamic-video-panel')?.classList.add('vf-hidden');
   document.getElementById('dynamic-metrics-strip')?.classList.add('vf-hidden');
   document.getElementById('video-findings-card')?.classList.add('vf-hidden');
+  document.getElementById('tracking-quality-strip')?.classList.add('vf-hidden');
+  document.getElementById('pin-propagate-moving-row')?.classList.add('vf-hidden');
+  const propChk = document.getElementById('pin-propagate-moving-toggle');
+  if (propChk) propChk.checked = false;
   const manDrawer = document.getElementById('manual-adjust-drawer');
   if (manDrawer) manDrawer.open = true;
   const calDrawer = document.getElementById('calibration-drawer');
@@ -878,7 +1030,8 @@ function syncEditorData() {
     bikeType: state.bikeType,
     isDynamic: Boolean(state.dynamicClip),
     facingRight: state.facingRight,
-    calibration: state.calibration
+    calibration: state.calibration,
+    crankCircle: state.dynamicClip?.crankCircle || null
   });
 }
 
@@ -1475,10 +1628,12 @@ function renderVideoFindingsCard() {
   if (!dyn) {
     card.classList.add('vf-hidden');
     listEl.innerHTML = '';
+    renderTrackingQualityStrip(null);
     return;
   }
 
   card.classList.remove('vf-hidden');
+  renderTrackingQualityStrip(state.dynamicClip);
   if (metaEl) {
     metaEl.textContent = t('videoFindingsMeta', {
       frames: dyn.frameCount,
@@ -1629,6 +1784,7 @@ async function activateDynamicClip(clip, bannerText) {
   state.usedTapeSnap = Boolean(
     clip.frames?.some((f) => Object.values(f.landmarks || {}).some((l) => l?.tapeLocked))
   );
+  dynamicUndoPropagationStack = [];
 
   // Video Findings Hero mode: hide manual pin/calibration drawers until requested
   const manDrawer = document.getElementById('manual-adjust-drawer');
@@ -1636,10 +1792,15 @@ async function activateDynamicClip(clip, bannerText) {
   const calDrawer = document.getElementById('calibration-drawer');
   if (calDrawer) calDrawer.open = false;
 
-  // If Solo Camera Studio recorded a phone roll angle, pre-seed decoupled Floor Level calibration
+  document.getElementById('pin-propagate-moving-row')?.classList.remove('vf-hidden');
+  const propChk = document.getElementById('pin-propagate-moving-toggle');
+  if (propChk) propChk.checked = false;
+
+  // Compose Solo cameraRollDeg Floor Level + Auto-Crank mm/px estimate cleanly
+  let nextCal = null;
   if (Number.isFinite(clip.cameraRollDeg) && Math.abs(clip.cameraRollDeg) >= 0.4 && Math.abs(clip.cameraRollDeg) <= 15) {
     const rollRad = (clip.cameraRollDeg * Math.PI) / 180;
-    state.calibration = {
+    nextCal = mergeBikeCalibration(nextCal, {
       mode: 'level',
       p1: null,
       p2: null,
@@ -1654,10 +1815,29 @@ async function activateDynamicClip(clip, bannerText) {
       tiltRad: rollRad,
       tiltDeg: clip.cameraRollDeg,
       hasAutoLevel: true
-    };
+    });
+  }
+  if (clip.trackingStats?.autoScaleMmPerPx > 0) {
+    nextCal = mergeBikeCalibration(nextCal, {
+      mode: 'auto_crank',
+      p1: null,
+      p2: null,
+      levelP1: null,
+      levelP2: null,
+      scaleP1: null,
+      scaleP2: null,
+      scaleMode: 'auto_crank',
+      referenceMm: clip.trackingStats.autoScaleCrankMm || getActiveBikeMeta()?.crankLengthMm || state.crankLengthMm || 172.5,
+      distPx: clip.crankCircle?.r || null,
+      mmPerPx: clip.trackingStats.autoScaleMmPerPx,
+      tiltRad: 0,
+      tiltDeg: 0,
+      hasAutoLevel: false
+    });
+  }
+  state.calibration = nextCal;
+  if (state.calibration) {
     recomputeDynamicSummary();
-  } else {
-    state.calibration = null;
   }
   updateCalibrationUi();
 
@@ -1698,64 +1878,62 @@ async function activateDynamicClip(clip, bannerText) {
 }
 
 async function handleVideoUpload(file) {
-  const progWrap = document.getElementById('video-progress-wrap');
-  const progBar = document.getElementById('video-progress-bar');
-  const progPct = document.getElementById('video-progress-pct');
-  const progTxt = document.getElementById('video-progress-text');
+  const prog = beginVideoAnalysisUi();
   const enableTapeSnap = Boolean(document.getElementById('ai-tape-toggle')?.checked);
+  const crankLengthMm = getActiveBikeMeta()?.crankLengthMm || state.crankLengthMm || 172.5;
 
-  if (progWrap) progWrap.classList.remove('vf-hidden');
   try {
     const clip = await analyzeVideoFile(file, poseService, {
       fps: 30,
       maxSeconds: 7,
       bikeType: state.bikeType,
       enableTapeSnap,
+      crankLengthMm,
+      signal: prog.signal,
       onProgress: (ratio, cur, total) => {
-        const pct = Math.round(ratio * 100);
-        if (progBar) progBar.style.width = `${pct}%`;
-        if (progPct) progPct.textContent = `${pct}%`;
-        if (progTxt) {
-          progTxt.textContent = ratio <= 0.25
-            ? t('progExtract30', { cur, total })
-            : t('progTrack30', { cur, total });
-        }
+        prog.updateProgress(
+          ratio,
+          cur,
+          total,
+          ratio <= 0.25 ? t('progExtract30', { cur, total }) : t('progTrack30', { cur, total }),
+          { isTrackingPhase: ratio > 0.25 }
+        );
       }
     });
-    if (progWrap) progWrap.classList.add('vf-hidden');
+    prog.finish();
     await activateDynamicClip(
       clip,
       t('aiDynUploadDone', { frames: clip.frames.length, revs: clip.summary?.strokeCount || 1 })
     );
   } catch (err) {
-    if (progWrap) progWrap.classList.add('vf-hidden');
+    prog.finish();
+    if (err?.name === 'AbortError') {
+      showToast(t('toastAnalysisCancelled'), 'info');
+      return;
+    }
     showToast(err && err.message ? err.message : t('toastVideoErr'), 'error');
   }
 }
 
 async function handleLiveVideoFrames({ frames, width, height, fps, cameraRollDeg = null }) {
-  const progWrap = document.getElementById('video-progress-wrap');
-  const progBar = document.getElementById('video-progress-bar');
-  const progPct = document.getElementById('video-progress-pct');
-  const progTxt = document.getElementById('video-progress-text');
+  const prog = beginVideoAnalysisUi();
   const enableTapeSnap = Boolean(document.getElementById('ai-tape-toggle')?.checked);
+  const crankLengthMm = getActiveBikeMeta()?.crankLengthMm || state.crankLengthMm || 172.5;
 
-  if (progWrap) progWrap.classList.remove('vf-hidden');
   try {
     const effFps = fps || 30;
     const clip = await analyzeCapturedFrames(frames, width, height, poseService, {
       fps: effFps,
       bikeType: state.bikeType,
       enableTapeSnap,
+      crankLengthMm,
       cameraRollDeg,
+      signal: prog.signal,
       onProgress: (ratio, cur, total) => {
-        const pct = Math.round(ratio * 100);
-        if (progBar) progBar.style.width = `${pct}%`;
-        if (progPct) progPct.textContent = `${pct}%`;
-        if (progTxt) progTxt.textContent = t('progTrack30', { cur, total });
+        prog.updateProgress(ratio, cur, total, t('progTrack30', { cur, total }), { isTrackingPhase: true });
       }
     });
-    if (progWrap) progWrap.classList.add('vf-hidden');
+    prog.finish();
     await activateDynamicClip(
       clip,
       t('aiDynSoloDone', {
@@ -1765,7 +1943,11 @@ async function handleLiveVideoFrames({ frames, width, height, fps, cameraRollDeg
       })
     );
   } catch (err) {
-    if (progWrap) progWrap.classList.add('vf-hidden');
+    prog.finish();
+    if (err?.name === 'AbortError') {
+      showToast(t('toastAnalysisCancelled'), 'info');
+      return;
+    }
     showToast(err && err.message ? err.message : t('toastRecordedErr'), 'error');
   }
 }
@@ -1846,58 +2028,56 @@ function showRearViewReport(report) {
 }
 
 async function handleRearViewUpload(file) {
-  const progWrap = document.getElementById('video-progress-wrap');
-  const progBar = document.getElementById('video-progress-bar');
-  const progPct = document.getElementById('video-progress-pct');
-  const progTxt = document.getElementById('video-progress-text');
-  if (progWrap) progWrap.classList.remove('vf-hidden');
+  const prog = beginVideoAnalysisUi();
   try {
     const report = await analyzeRearViewFile(file, poseService, {
       fps: 30,
       maxSeconds: 7,
       bikeType: state.bikeType,
+      signal: prog.signal,
       onProgress: (ratio, cur, total) => {
-        const pct = Math.round(ratio * 100);
-        if (progBar) progBar.style.width = `${pct}%`;
-        if (progPct) progPct.textContent = `${pct}%`;
-        if (progTxt) {
-          progTxt.textContent = ratio <= 0.25
-            ? t('progRearExtract')
-            : t('progRearTrack', { cur, total });
-        }
+        prog.updateProgress(
+          ratio,
+          cur,
+          total,
+          ratio <= 0.25 ? t('progRearExtract') : t('progRearTrack', { cur, total }),
+          { isTrackingPhase: ratio > 0.25 }
+        );
       }
     });
-    if (progWrap) progWrap.classList.add('vf-hidden');
+    prog.finish();
     showRearViewReport(report);
   } catch (err) {
-    if (progWrap) progWrap.classList.add('vf-hidden');
+    prog.finish();
+    if (err?.name === 'AbortError') {
+      showToast(t('toastAnalysisCancelled'), 'info');
+      return;
+    }
     showToast(err && err.message ? err.message : t('toastRearFileErr'), 'error');
   }
 }
 
 async function handleRearViewFrames({ frames, fps, cameraRollDeg = null }) {
-  const progWrap = document.getElementById('video-progress-wrap');
-  const progBar = document.getElementById('video-progress-bar');
-  const progPct = document.getElementById('video-progress-pct');
-  const progTxt = document.getElementById('video-progress-text');
-  if (progWrap) progWrap.classList.remove('vf-hidden');
+  const prog = beginVideoAnalysisUi();
   try {
     const effFps = fps || 30;
     const report = await analyzeRearViewFrames(frames, poseService, {
       fps: effFps,
       bikeType: state.bikeType,
       cameraRollDeg,
+      signal: prog.signal,
       onProgress: (ratio, cur, total) => {
-        const pct = Math.round(ratio * 100);
-        if (progBar) progBar.style.width = `${pct}%`;
-        if (progPct) progPct.textContent = `${pct}%`;
-        if (progTxt) progTxt.textContent = t('progRearTrack', { cur, total });
+        prog.updateProgress(ratio, cur, total, t('progRearTrack', { cur, total }), { isTrackingPhase: true });
       }
     });
-    if (progWrap) progWrap.classList.add('vf-hidden');
+    prog.finish();
     showRearViewReport(report);
   } catch (err) {
-    if (progWrap) progWrap.classList.add('vf-hidden');
+    prog.finish();
+    if (err?.name === 'AbortError') {
+      showToast(t('toastAnalysisCancelled'), 'info');
+      return;
+    }
     showToast(err && err.message ? err.message : t('toastRearRecErr'), 'error');
   }
 }
@@ -2404,12 +2584,85 @@ async function boot() {
       renderPinChips();
     },
     onLandmarksChange: (_lms, meta) => {
+      if (meta && meta.isUndo) {
+        const propEntry = dynamicUndoPropagationStack.pop();
+        const clipFrames = state.dynamicClip?.frames;
+        if (clipFrames?.length) {
+          if (meta.singleKey && Number.isFinite(meta.dx) && Number.isFinite(meta.dy)) {
+            const k = meta.singleKey;
+            const isProp = Boolean(propEntry?.propagatedKeys?.includes(k));
+            if (isProp) {
+              for (let i = 0; i < clipFrames.length; i++) {
+                const pt = clipFrames[i]?.landmarks?.[k];
+                if (!pt) continue;
+                clipFrames[i].landmarks[k] = {
+                  ...pt,
+                  x: Math.max(0.02, Math.min(0.98, pt.x + meta.dx)),
+                  y: Math.max(0.02, Math.min(0.98, pt.y + meta.dy))
+                };
+              }
+            } else {
+              const targetIdx = Number.isInteger(propEntry?.frameIdx) ? propEntry.frameIdx : state.dynamicFrameIdx;
+              const pt = clipFrames[targetIdx]?.landmarks?.[k];
+              if (pt) {
+                clipFrames[targetIdx].landmarks[k] = {
+                  ...pt,
+                  x: Math.max(0.02, Math.min(0.98, pt.x + meta.dx)),
+                  y: Math.max(0.02, Math.min(0.98, pt.y + meta.dy))
+                };
+              }
+            }
+          } else if (meta.fullSnapshot) {
+            const targetIdx = Number.isInteger(propEntry?.frameIdx) ? propEntry.frameIdx : state.dynamicFrameIdx;
+            if (clipFrames[targetIdx]) {
+              clipFrames[targetIdx].landmarks = cloneLandmarks(meta.fullSnapshot);
+            }
+          }
+          const activeFrame = clipFrames[state.dynamicFrameIdx];
+          if (activeFrame?.landmarks) {
+            state.landmarks = cloneLandmarks(activeFrame.landmarks);
+          }
+          syncEditorData();
+          recomputeDynamicSummary();
+        }
+        renderLiveAngles();
+        if (state.step === 3) renderReport();
+        return;
+      }
+
       if (meta && meta.userEdited) {
         state.userOverridden = true;
-        // Write manual pin edit back into the active dynamic video frame & refresh full-clip dynamics
         if (state.dynamicClip?.frames?.[state.dynamicFrameIdx]) {
           state.dynamicClip.frames[state.dynamicFrameIdx].landmarks = cloneLandmarks(state.landmarks);
-          recomputeDynamicSummary();
+          if (meta.dragFinished) {
+            const propMoving = Boolean(document.getElementById('pin-propagate-moving-toggle')?.checked);
+            const k = meta.editedKey;
+            const shouldPropagate = Boolean(
+              k && (FIXED_ANCHOR_KEYS.has(k) || (propMoving && (k === 'knee' || k === 'ankle')))
+            );
+            const dx = meta.totalDx ?? meta.dx ?? 0;
+            const dy = meta.totalDy ?? meta.dy ?? 0;
+            if (shouldPropagate && (Math.abs(dx) > 1e-6 || Math.abs(dy) > 1e-6)) {
+              const clipFrames = state.dynamicClip.frames;
+              for (let i = 0; i < clipFrames.length; i++) {
+                if (i === state.dynamicFrameIdx) continue;
+                const pt = clipFrames[i]?.landmarks?.[k];
+                if (!pt) continue;
+                clipFrames[i].landmarks[k] = {
+                  ...pt,
+                  x: Math.max(0.02, Math.min(0.98, pt.x + dx)),
+                  y: Math.max(0.02, Math.min(0.98, pt.y + dy)),
+                  source: 'user',
+                  confidence: 1
+                };
+              }
+              dynamicUndoPropagationStack.push({ frameIdx: state.dynamicFrameIdx, propagatedKeys: [k] });
+            } else {
+              dynamicUndoPropagationStack.push({ frameIdx: state.dynamicFrameIdx, propagatedKeys: [] });
+            }
+            if (dynamicUndoPropagationStack.length > 30) dynamicUndoPropagationStack.shift();
+            recomputeDynamicSummary();
+          }
         }
         if (state.aiState === 'LOADING_MODEL' || state.aiState === 'DETECTING') {
           setAiBanner('USER_OVERRIDDEN', t('aiUserOverridden'));
@@ -2767,6 +3020,9 @@ async function boot() {
     cueBox.style.cursor = 'pointer';
     cueBox.title = t('tapForDiagram');
   }
+  document.getElementById('cancel-video-analysis-btn')?.addEventListener('click', () => {
+    activeAnalysisController?.abort();
+  });
   document.getElementById('demo-video-btn')?.addEventListener('click', async () => {
     selectBikeType('indoor_trainer');
     let backdrop = null;
@@ -2774,7 +3030,8 @@ async function boot() {
       const norm = await loadNormalizedImage('./images/cyclist-tape-guide.jpg', 960);
       backdrop = norm.image;
     } catch (_) {}
-    const clip = createDynamicDemoClip('indoor_trainer', backdrop);
+    const crankLengthMm = getActiveBikeMeta()?.crankLengthMm || state.crankLengthMm || 172.5;
+    const clip = createDynamicDemoClip('indoor_trainer', backdrop, crankLengthMm);
     await activateDynamicClip(
       clip,
       t('aiDynDemoDone', { frames: clip.frames.length })
@@ -2867,7 +3124,13 @@ async function boot() {
   // Step 2 controls
   document.getElementById('ai-detect-btn').addEventListener('click', () => runAiDetection({ force: true }));
   document.getElementById('toggle-facing-btn').addEventListener('click', () => {
-    if (canvasEditor) canvasEditor.pushUndoSnapshot();
+    if (canvasEditor) {
+      canvasEditor.pushUndoSnapshot();
+      if (state.dynamicClip?.frames?.length) {
+        dynamicUndoPropagationStack.push({ frameIdx: state.dynamicFrameIdx, propagatedKeys: [] });
+        if (dynamicUndoPropagationStack.length > 30) dynamicUndoPropagationStack.shift();
+      }
+    }
     state.facingRight = !state.facingRight;
     state.landmarks = mirrorLandmarks(state.landmarks);
     updateFacingButton();
@@ -2878,7 +3141,13 @@ async function boot() {
     if (canvasEditor) canvasEditor.undo();
   });
   document.getElementById('reset-pins-btn').addEventListener('click', () => {
-    if (canvasEditor) canvasEditor.pushUndoSnapshot();
+    if (canvasEditor) {
+      canvasEditor.pushUndoSnapshot();
+      if (state.dynamicClip?.frames?.length) {
+        dynamicUndoPropagationStack.push({ frameIdx: state.dynamicFrameIdx, propagatedKeys: [] });
+        if (dynamicUndoPropagationStack.length > 30) dynamicUndoPropagationStack.shift();
+      }
+    }
     state.landmarks = state.aiSnapshotLandmarks
       ? cloneLandmarks(state.aiSnapshotLandmarks)
       : getDefaultLandmarks(state.facingRight);

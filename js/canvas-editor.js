@@ -10,8 +10,8 @@
  */
 
 import { BIKE_PROFILES, LANDMARK_META, LANDMARK_ORDER, getDisciplineTargets } from './kb.js?v=25';
-import { computeMetrics, evaluateStatus } from './biomechanics.js?v=28';
-import { t, tLandmark } from './i18n.js?v=29';
+import { computeMetrics, evaluateStatus } from './biomechanics.js?v=30';
+import { t, tLandmark } from './i18n.js?v=30';
 
 const SKELETON_SEGMENTS = [
   ['ankle', 'knee'],
@@ -167,6 +167,7 @@ export function createCanvasEditor(canvas, callbacks = {}) {
   let undoStack = [];
   let dragStartSnapshot = null;
   let calibration = null;
+  let crankCircle = null;
   let calMode = null;
   let calPendingPoints = [];
   let calCompleteCb = null;
@@ -181,9 +182,9 @@ export function createCanvasEditor(canvas, callbacks = {}) {
     return out;
   }
 
-  function pushUndo(snapshot) {
+  function pushUndo(snapshot, editMeta = null) {
     if (!snapshot) return;
-    undoStack.push(cloneLandmarks(snapshot));
+    undoStack.push({ snapshot: cloneLandmarks(snapshot), editMeta });
     if (undoStack.length > 30) undoStack.shift();
     if (callbacks.onUndoStateChange) callbacks.onUndoStateChange(undoStack.length > 0);
   }
@@ -250,6 +251,26 @@ export function createCanvasEditor(canvas, callbacks = {}) {
 
     const metrics = computeMetrics(landmarks, photoWidth, photoHeight, facingRight, calibration);
     const targets = getDisciplineTargets(bikeType, isDynamic);
+
+    // Subtle dashed emerald crank-orbit ring (video mode)
+    if (isDynamic && crankCircle && crankCircle.rNormX > 0 && crankCircle.rNormY > 0) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(47, 179, 115, 0.55)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.ellipse(
+        drawRect.x + crankCircle.cxNorm * drawRect.w,
+        drawRect.y + crankCircle.cyNorm * drawRect.h,
+        crankCircle.rNormX * drawRect.w,
+        crankCircle.rNormY * drawRect.h,
+        0,
+        0,
+        Math.PI * 2
+      );
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Horizontal reference dashed line at hip
     ctx.save();
@@ -335,6 +356,15 @@ export function createCanvasEditor(canvas, callbacks = {}) {
       const isDragging = draggingKey === k;
       const isSelected = selectedKey === k;
       const confCol = confidenceColor(lm, tokens);
+
+      // Yellow outer halo when HSV tape snap locked this pin
+      if (lm?.tapeLocked) {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, isDragging ? 20 : 17.5, 0, Math.PI * 2);
+        ctx.lineWidth = 2.4;
+        ctx.strokeStyle = '#facc15';
+        ctx.stroke();
+      }
 
       // Outer selection or AI confidence ring
       if (isSelected || confCol) {
@@ -589,6 +619,9 @@ export function createCanvasEditor(canvas, callbacks = {}) {
     e.preventDefault();
     const { px, py } = pointerCoords(e);
     const norm = canvasToNorm(px, py);
+    const prevPt = landmarks[draggingKey];
+    const dx = prevPt ? norm.x - prevPt.x : 0;
+    const dy = prevPt ? norm.y - prevPt.y : 0;
     landmarks[draggingKey] = {
       ...landmarks[draggingKey],
       x: norm.x,
@@ -597,7 +630,16 @@ export function createCanvasEditor(canvas, callbacks = {}) {
       confidence: 1
     };
     render();
-    if (callbacks.onLandmarksChange) callbacks.onLandmarksChange(landmarks, { userEdited: true });
+    if (callbacks.onLandmarksChange) {
+      callbacks.onLandmarksChange(landmarks, {
+        userEdited: true,
+        editedKey: draggingKey,
+        dx,
+        dy,
+        dragging: true,
+        dragFinished: false
+      });
+    }
   }
 
   function finishDrag(e) {
@@ -608,13 +650,36 @@ export function createCanvasEditor(canvas, callbacks = {}) {
     try {
       if (activePointerId !== null) canvas.releasePointerCapture(activePointerId);
     } catch (_) {}
-    if (dragStartSnapshot) {
-      pushUndo(dragStartSnapshot);
-      dragStartSnapshot = null;
+    const finishedKey = draggingKey;
+    const startSnap = dragStartSnapshot;
+    const totalDx =
+      finishedKey && startSnap?.[finishedKey] && landmarks?.[finishedKey]
+        ? landmarks[finishedKey].x - startSnap[finishedKey].x
+        : 0;
+    const totalDy =
+      finishedKey && startSnap?.[finishedKey] && landmarks?.[finishedKey]
+        ? landmarks[finishedKey].y - startSnap[finishedKey].y
+        : 0;
+    const moved = Math.abs(totalDx) > 1e-6 || Math.abs(totalDy) > 1e-6;
+    if (startSnap && moved) {
+      pushUndo(startSnap, { singleKey: finishedKey, dx: -totalDx, dy: -totalDy });
     }
+    dragStartSnapshot = null;
     draggingKey = null;
     activePointerId = null;
     render();
+    if (moved && finishedKey && callbacks.onLandmarksChange) {
+      callbacks.onLandmarksChange(landmarks, {
+        userEdited: true,
+        editedKey: finishedKey,
+        dx: totalDx,
+        dy: totalDy,
+        totalDx,
+        totalDy,
+        dragging: false,
+        dragFinished: true
+      });
+    }
   }
 
   canvas.addEventListener('pointerdown', handlePointerDown);
@@ -632,6 +697,7 @@ export function createCanvasEditor(canvas, callbacks = {}) {
       if (opts.isDynamic !== undefined) isDynamic = Boolean(opts.isDynamic);
       if (opts.facingRight !== undefined) facingRight = opts.facingRight;
       if (opts.calibration !== undefined) calibration = opts.calibration;
+      if (opts.crankCircle !== undefined) crankCircle = opts.crankCircle || null;
       if (opts.clearUndo) {
         undoStack = [];
         if (callbacks.onUndoStateChange) callbacks.onUndoStateChange(false);
@@ -668,30 +734,74 @@ export function createCanvasEditor(canvas, callbacks = {}) {
     },
     nudgeSelected(dxNorm, dyNorm) {
       if (!landmarks || !selectedKey || !landmarks[selectedKey]) return;
-      pushUndo(landmarks);
       const cur = landmarks[selectedKey];
+      const nextX = Math.max(0.02, Math.min(0.98, cur.x + dxNorm));
+      const nextY = Math.max(0.02, Math.min(0.98, cur.y + dyNorm));
+      const dx = nextX - cur.x;
+      const dy = nextY - cur.y;
+      if (Math.abs(dx) <= 1e-6 && Math.abs(dy) <= 1e-6) return;
+      pushUndo(landmarks, { singleKey: selectedKey, dx: -dx, dy: -dy });
       landmarks[selectedKey] = {
         ...cur,
-        x: Math.max(0.02, Math.min(0.98, cur.x + dxNorm)),
-        y: Math.max(0.02, Math.min(0.98, cur.y + dyNorm)),
+        x: nextX,
+        y: nextY,
         source: 'user',
         confidence: 1
       };
       render();
-      if (callbacks.onLandmarksChange) callbacks.onLandmarksChange(landmarks, { userEdited: true });
+      if (callbacks.onLandmarksChange) {
+        callbacks.onLandmarksChange(landmarks, {
+          userEdited: true,
+          editedKey: selectedKey,
+          dx,
+          dy,
+          totalDx: dx,
+          totalDy: dy,
+          dragging: false,
+          dragFinished: true
+        });
+      }
     },
     pushUndoSnapshot() {
       if (landmarks) pushUndo(landmarks);
     },
     undo() {
       if (undoStack.length === 0) return false;
-      const prev = undoStack.pop();
-      for (const k of LANDMARK_ORDER) {
-        if (prev[k]) landmarks[k] = { ...prev[k] };
-      }
+      const entry = undoStack.pop();
       if (callbacks.onUndoStateChange) callbacks.onUndoStateChange(undoStack.length > 0);
+      if (isDynamic) {
+        if (callbacks.onLandmarksChange) {
+          callbacks.onLandmarksChange(landmarks, {
+            userEdited: false,
+            isUndo: true,
+            singleKey: entry.editMeta?.singleKey || null,
+            dx: entry.editMeta?.dx ?? null,
+            dy: entry.editMeta?.dy ?? null,
+            fullSnapshot: entry.snapshot
+          });
+        }
+        return true;
+      }
+      const deltas = {};
+      for (const k of LANDMARK_ORDER) {
+        if (entry.snapshot[k] && landmarks[k]) {
+          const dx = entry.snapshot[k].x - landmarks[k].x;
+          const dy = entry.snapshot[k].y - landmarks[k].y;
+          if (Math.abs(dx) > 1e-6 || Math.abs(dy) > 1e-6) {
+            deltas[k] = { dx, dy };
+          }
+        }
+        if (entry.snapshot[k]) landmarks[k] = { ...entry.snapshot[k] };
+      }
       render();
-      if (callbacks.onLandmarksChange) callbacks.onLandmarksChange(landmarks, { userEdited: false });
+      if (callbacks.onLandmarksChange) {
+        callbacks.onLandmarksChange(landmarks, {
+          userEdited: false,
+          isUndo: true,
+          fullSnapshot: entry.snapshot,
+          deltas
+        });
+      }
       return true;
     },
     canUndo() {
