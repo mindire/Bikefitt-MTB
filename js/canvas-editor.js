@@ -11,7 +11,7 @@
 
 import { BIKE_PROFILES, LANDMARK_META, LANDMARK_ORDER, getDisciplineTargets } from './kb.js?v=25';
 import { computeMetrics, evaluateStatus } from './biomechanics.js?v=28';
-import { t, tLandmark } from './i18n.js?v=28';
+import { t, tLandmark } from './i18n.js?v=29';
 
 const SKELETON_SEGMENTS = [
   ['ankle', 'knee'],

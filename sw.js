@@ -1,30 +1,32 @@
-const SHELL_CACHE = 'velofit-shell-v28';
+const SHELL_CACHE = 'velofit-shell-v29';
 const AI_CACHE = 'velofit-ai-v1';
 
 const SHELL_ASSETS = [
   './',
   './index.html',
   './manifest.json',
-  './css/styles.css?v=28',
+  './css/styles.css?v=29',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
   './icons/apple-touch-icon-180.png',
   './js/kb.js?v=25',
   './js/units.js',
-  './js/i18n-locales.js?v=28',
-  './js/i18n.js?v=28',
+  './js/i18n-locales.js?v=29',
+  './js/i18n.js?v=29',
   './js/biomechanics.js?v=28',
   './js/demo-generator.js',
   './js/pose-postprocessor.js?v=21',
-  './js/pose.worker.mjs?v=27',
-  './js/pose-service.js?v=27',
+  './js/pose.worker.mjs?v=29',
+  './js/pose-service.js?v=29',
   './js/storage.js?v=25',
-  './js/canvas-editor.js?v=28',
-  './js/camera.js?v=28',
-  './js/video-analyzer.js?v=28',
-  './js/diagrams.js?v=28',
+  './js/canvas-editor.js?v=29',
+  './js/camera.js?v=29',
+  './js/video-analyzer.js?v=29',
+  './js/diagrams.js?v=29',
   './images/cyclist-tape-guide.jpg',
+  './images/tape-instruction-side.jpg',
+  './images/tape-instruction-rear.jpg',
   './images/cyclist-anatomy-base.jpg',
   './images/demo-mtb.jpg',
   './images/closeup-knee.jpg',
@@ -32,8 +34,8 @@ const SHELL_ASSETS = [
   './images/closeup-hands-wrist.jpg',
   './images/closeup-foot-ankle.jpg',
   './images/closeup-saddle.jpg',
-  './js/history-ui.js?v=28',
-  './js/app.js?v=28'
+  './js/history-ui.js?v=29',
+  './js/app.js?v=29'
 ];
 
 self.addEventListener('install', (event) => {

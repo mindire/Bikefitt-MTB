@@ -18,7 +18,7 @@ import { formatCm, formatDeltaMm, formatMm } from './units.js';
 import {
   renderGhostOverlayCanvas,
   renderSessionSkeletonCanvas
-} from './canvas-editor.js?v=28';
+} from './canvas-editor.js?v=29';
 import {
   getLang,
   t,
@@ -26,7 +26,7 @@ import {
   tAngleLabel,
   tAngleShort,
   tPainBadgeLabel
-} from './i18n.js?v=28';
+} from './i18n.js?v=29';
 
 function escapeHtml(str) {
   return String(str ?? '')

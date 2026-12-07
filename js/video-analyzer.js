@@ -15,7 +15,7 @@ import {
   getDisciplineTargets
 } from './kb.js?v=25';
 import { computeDynamicSummary } from './biomechanics.js?v=28';
-import { t } from './i18n.js?v=28';
+import { t } from './i18n.js?v=29';
 import { SIDE_INDICES, mapPoseToVeloFitLandmarks } from './pose-postprocessor.js?v=21';
 
 const SKELETON_SEGS = [
@@ -193,7 +193,7 @@ async function extractVideoFrames30fps(fileOrBlob, {
 
     const vw = video.videoWidth || 640;
     const vh = video.videoHeight || 480;
-    const scale = Math.min(1, 560 / Math.max(vw, vh));
+    const scale = Math.min(1, 640 / Math.max(vw, vh));
     const cw = Math.max(2, Math.round(vw * scale));
     const ch = Math.max(2, Math.round(vh * scale));
 
@@ -389,7 +389,7 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
         useVideoMode: true,
         timestampMs: Math.round((rf.timeSec ?? i / effectiveFps) * 1000),
         resetVideoTrack: i === 0,
-        maxDim: 512
+        maxDim: 640
       });
       if (res && (res.status === 'SNAPPED_HIGH' || res.status === 'SNAPPED_CHECK') && res.landmarks) {
         detections.push({ timeSec: rf.timeSec, blob: rf.blob || null, image: rf.image || null, res });
@@ -805,7 +805,7 @@ export async function analyzeCapturedFrames(rawFrames, width, height, poseServic
         useVideoMode: true,
         timestampMs: Math.round((rf.timeSec ?? i / fps) * 1000),
         resetVideoTrack: i === 0,
-        maxDim: 512
+        maxDim: 640
       });
       if (res && (res.status === 'SNAPPED_HIGH' || res.status === 'SNAPPED_CHECK') && res.landmarks) {
         detections.push({ timeSec: rf.timeSec ?? i / fps, blob: rf.blob || null, image: rf.image || rf.trackImage || null, res });

@@ -987,6 +987,197 @@ body {
   background: rgba(22, 163, 74, 0.06);
 }
 
+/* === Animated Yellow-Tape Placement Video Guide === */
+.vf-tape-guide-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  width: 100%;
+  margin-top: 0.15rem;
+}
+.vf-tape-player {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  background: var(--color-surface-subtle);
+  padding: 0.6rem;
+}
+.vf-tape-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #0d1310;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.vf-tape-viewport {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform-origin: 0 0;
+  transition: transform 0.75s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+.vf-tape-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  user-select: none;
+  pointer-events: none;
+}
+@keyframes vfTapePulse {
+  0%, 100% {
+    transform: scale(0.92);
+    box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.85), 0 0 12px rgba(250, 204, 21, 0.85);
+  }
+  50% {
+    transform: scale(1.16);
+    box-shadow: 0 0 0 4px rgba(47, 179, 115, 0.5), 0 0 20px rgba(250, 204, 21, 1);
+  }
+}
+.vf-tape-ring {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  transform: translate(-50%, -50%) scale(var(--vf-inv-scale, 1));
+  pointer-events: none;
+}
+.vf-tape-ring-pulse {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  border: 2.5px solid #facc15;
+  background: rgba(250, 204, 21, 0.14);
+  animation: vfTapePulse 1.5s ease-in-out infinite;
+}
+.vf-tape-ring--sm {
+  width: 24px;
+  height: 24px;
+}
+.vf-tape-ring--sm .vf-tape-ring-pulse {
+  border-width: 2px;
+}
+.vf-tape-num {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #165e3a;
+  color: #ffffff;
+  border: 1.5px solid #facc15;
+  font-size: 0.65rem;
+  font-weight: 800;
+  line-height: 14px;
+  text-align: center;
+}
+.vf-tape-wrong {
+  position: absolute;
+  transform: translate(-50%, -50%) scale(var(--vf-inv-scale, 1));
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(185, 28, 28, 0.94);
+  color: #ffffff;
+  border: 1.5px solid #fecaca;
+  font-size: 0.68rem;
+  font-weight: 700;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+.vf-tape-hud-top {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 0.5rem;
+  pointer-events: none;
+}
+.vf-tape-step-badge {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(12, 18, 15, 0.84);
+  color: #fde047;
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+.vf-tape-caption-bar {
+  padding: 0.5rem 0.7rem;
+  border-radius: 9px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 0.79rem;
+  line-height: 1.44;
+  border: 1px solid var(--color-border);
+}
+.vf-tape-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.15);
+  overflow: hidden;
+}
+@keyframes vfTapeProgressFill {
+  from { width: 0%; }
+  to { width: 100%; }
+}
+.vf-tape-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #facc15, #2fb373);
+}
+.vf-tape-progress-fill.is-playing {
+  animation: vfTapeProgressFill 3.8s linear forwards;
+}
+.vf-tape-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+.vf-tape-pills {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-wrap: wrap;
+  flex: 1;
+}
+.vf-tape-pill {
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface);
+  color: var(--color-text);
+  border-radius: 999px;
+  padding: 0.24rem 0.58rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.vf-tape-pill.active {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-accent-fg);
+}
+
 /* Accessibility: keyboard focus ring & reduced motion */
 :focus-visible {
   outline: 2px solid var(--color-accent);

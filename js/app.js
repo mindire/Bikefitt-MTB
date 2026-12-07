@@ -45,11 +45,11 @@ import {
   mirrorLandmarks
 } from './biomechanics.js?v=28';
 import { createDemoRider, getDefaultLandmarks } from './demo-generator.js';
-import { POSE_STATES, createPoseService } from './pose-service.js?v=27';
+import { POSE_STATES, createPoseService } from './pose-service.js?v=29';
 import { compressPhotoForStorage, storage } from './storage.js?v=25';
-import { createCanvasEditor, loadNormalizedImage } from './canvas-editor.js?v=28';
-import { createCameraController } from './camera.js?v=28';
-import { createHistoryController } from './history-ui.js?v=28';
+import { createCanvasEditor, loadNormalizedImage } from './canvas-editor.js?v=29';
+import { createCameraController } from './camera.js?v=29';
+import { createHistoryController } from './history-ui.js?v=29';
 import {
   analyzeCapturedFrames,
   analyzeRearViewFile,
@@ -60,13 +60,14 @@ import {
   drawDynamicFrame,
   drawSanityWaveform,
   refineYellowTapeMarkers
-} from './video-analyzer.js?v=28';
+} from './video-analyzer.js?v=29';
 import {
+  mountTapeVideoGuide,
   renderInteractivePainMap,
   renderPainZoneSvg,
   renderPaintersTapeSvg,
   renderPinGuideSvg
-} from './diagrams.js?v=28';
+} from './diagrams.js?v=29';
 import {
   applyDomTranslations,
   detectInitialLang,
@@ -86,7 +87,7 @@ import {
   tPainBadgeLabel,
   tProtocol,
   tScoreHeadline
-} from './i18n.js?v=28';
+} from './i18n.js?v=29';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -151,14 +152,38 @@ const HEAVY_MODEL_URL =
 const LOCAL_BUNDLE = new URL('../vendor/mediapipe/vision_bundle.mjs', import.meta.url).href;
 const LOCAL_WASM = new URL('../vendor/mediapipe/wasm', import.meta.url).href;
 
-let poseService = createPoseService({
-  modelUrls: [LOCAL_FULL_MODEL],
-  visionBundleUrls: [LOCAL_BUNDLE],
-  wasmBaseUrls: [LOCAL_WASM]
-});
+const AI_PREFS_KEY = 'velofit_ai_prefs_v1';
+
+function loadAiPrefs() {
+  try {
+    const raw = localStorage.getItem(AI_PREFS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        heavy: parsed?.heavy !== false,
+        tapeSnap: Boolean(parsed?.tapeSnap)
+      };
+    }
+  } catch (_) {}
+  return { heavy: true, tapeSnap: false };
+}
+
+function saveAiPrefs(patch) {
+  try {
+    const next = { ...loadAiPrefs(), ...patch };
+    localStorage.setItem(AI_PREFS_KEY, JSON.stringify(next));
+    return next;
+  } catch (_) {
+    return { heavy: true, tapeSnap: false, ...patch };
+  }
+}
+
+const initialAiPrefs = loadAiPrefs();
+let poseService = null;
+let tapeGuideCleanup = null;
 
 function setHighAccuracyMode(enabled) {
-  try { poseService.dispose(); } catch (_) {}
+  try { poseService?.dispose?.(); } catch (_) {}
   poseService = createPoseService({
     modelUrls: enabled ? [HEAVY_MODEL_URL, LOCAL_FULL_MODEL] : [LOCAL_FULL_MODEL],
     visionBundleUrls: [LOCAL_BUNDLE],
@@ -166,6 +191,8 @@ function setHighAccuracyMode(enabled) {
     expectedModelBytes: enabled ? null : undefined
   });
 }
+
+setHighAccuracyMode(initialAiPrefs.heavy);
 let canvasEditor = null;
 let cameraCtrl = null;
 let historyCtrl = null;
@@ -260,8 +287,9 @@ function applyLanguage(lang, { persist = true } = {}) {
   const accModal = document.getElementById('accuracy-modal');
   if (accModal && !accModal.classList.contains('vf-hidden')) {
     const tapeDiagram = document.getElementById('painters-tape-diagram');
-    if (tapeDiagram && typeof renderPaintersTapeSvg === 'function') {
-      tapeDiagram.innerHTML = renderPaintersTapeSvg();
+    if (tapeDiagram) {
+      tapeGuideCleanup?.();
+      tapeGuideCleanup = mountTapeVideoGuide(tapeDiagram, { units: state.units, autoplay: false });
     }
   }
 
@@ -2670,25 +2698,43 @@ async function boot() {
   };
   document.getElementById('video-camera-input')?.addEventListener('change', onVideoPick);
   document.getElementById('video-input')?.addEventListener('change', onVideoPick);
-  document.getElementById('ai-heavy-toggle')?.addEventListener('change', (e) => {
-    const on = Boolean(e.target.checked);
-    setHighAccuracyMode(on);
-    showToast(on ? t('toastHighAccOn') : t('toastHighAccOff'), 'info');
-  });
+  const heavyToggle = document.getElementById('ai-heavy-toggle');
+  if (heavyToggle) {
+    heavyToggle.checked = initialAiPrefs.heavy;
+    heavyToggle.addEventListener('change', (e) => {
+      const on = Boolean(e.target.checked);
+      saveAiPrefs({ heavy: on });
+      setHighAccuracyMode(on);
+      showToast(on ? t('toastHighAccOn') : t('toastHighAccOff'), 'info');
+    });
+  }
+  const tapeToggle = document.getElementById('ai-tape-toggle');
+  if (tapeToggle) {
+    tapeToggle.checked = initialAiPrefs.tapeSnap;
+    tapeToggle.addEventListener('change', (e) => {
+      saveAiPrefs({ tapeSnap: Boolean(e.target.checked) });
+    });
+  }
   const accModal = document.getElementById('accuracy-modal');
   const openAccModal = () => {
     if (!accModal) return;
     const tapeBox = document.getElementById('painters-tape-diagram');
-    if (tapeBox) tapeBox.innerHTML = renderPaintersTapeSvg();
+    if (tapeBox) {
+      tapeGuideCleanup?.();
+      tapeGuideCleanup = mountTapeVideoGuide(tapeBox, { units: state.units, autoplay: true });
+    }
     accModal.classList.remove('vf-hidden');
     accModal.setAttribute('aria-hidden', 'false');
   };
   const closeAccModal = () => {
     if (!accModal) return;
+    tapeGuideCleanup?.();
+    tapeGuideCleanup = null;
     accModal.classList.add('vf-hidden');
     accModal.setAttribute('aria-hidden', 'true');
   };
   document.getElementById('open-accuracy-guide-btn')?.addEventListener('click', openAccModal);
+  document.getElementById('open-tape-guide-btn')?.addEventListener('click', openAccModal);
   document.getElementById('close-accuracy-modal-btn')?.addEventListener('click', closeAccModal);
   document.getElementById('done-accuracy-modal-btn')?.addEventListener('click', closeAccModal);
 

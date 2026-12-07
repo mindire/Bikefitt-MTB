@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="VeloFit" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-180.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
-  <link rel="stylesheet" href="./css/styles.css?v=28" />
+  <link rel="stylesheet" href="./css/styles.css?v=29" />
 </head>
 <body>
   <div class="vf-shell">
@@ -238,9 +238,9 @@
             <!-- Clean Accessible Toggle Switches -->
             <div class="vf-switch-grid">
               <label class="vf-switch-row" for="ai-heavy-toggle">
-                <span data-i18n-html="highAccAiHtml"><strong>High-Accuracy AI</strong> <span class="vf-card-subtitle">(30 MB)</span></span>
+                <span data-i18n-html="highAccAiHtml"><strong>High-Accuracy AI</strong> <span class="vf-card-subtitle">(30 MB · Default)</span></span>
                 <span class="vf-switch">
-                  <input id="ai-heavy-toggle" type="checkbox" class="vf-switch-input" />
+                  <input id="ai-heavy-toggle" type="checkbox" checked class="vf-switch-input" />
                   <span class="vf-switch-track" aria-hidden="true"></span>
                 </span>
               </label>
@@ -252,6 +252,15 @@
                 </span>
               </label>
             </div>
+            <button
+              id="open-tape-guide-btn"
+              data-testid="open-tape-guide-btn"
+              type="button"
+              class="vf-btn vf-btn--subtle vf-btn--sm vf-tape-guide-link"
+              data-i18n="tapeGuideBtn"
+            >
+              ▶ Where to Place Yellow Tape (Guide)
+            </button>
 
             <div id="video-progress-wrap" class="vf-stack-sm vf-hidden">
               <div class="vf-row-between">
@@ -1164,6 +1173,6 @@
   <!-- Toast Notification Region -->
   <div id="toast-region" class="vf-toast-region" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/app.js?v=28"></script>
+  <script type="module" src="./js/app.js?v=29"></script>
 </body>
 </html>

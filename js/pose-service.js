@@ -27,7 +27,7 @@ const DEFAULT_CACHE_NAME = 'velofit-ai-v1';
 const DEFAULT_MAX_DIM = 1024;
 const DEFAULT_DETECT_TIMEOUT_MS = 15000;
 
-const DEFAULT_WORKER_URL = new URL('./pose.worker.mjs?v=27', import.meta.url).href;
+const DEFAULT_WORKER_URL = new URL('./pose.worker.mjs?v=29', import.meta.url).href;
 const DEFAULT_VISION_BUNDLE_URL = new URL('../vendor/mediapipe/vision_bundle.mjs', import.meta.url).href;
 const DEFAULT_WASM_BASE_URL = new URL('../vendor/mediapipe/wasm', import.meta.url).href;
 const DEFAULT_MODEL_URL = new URL('../vendor/mediapipe/models/pose_landmarker_full.task', import.meta.url).href;
@@ -426,24 +426,52 @@ async function createWorkerAdapter({ workerUrl, visionBundleUrl, wasmBaseUrl, mo
   };
 }
 
+function hasMainThreadWebGL2() {
+  try {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') return false;
+    return Boolean(document.createElement('canvas').getContext('webgl2'));
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Production Main-Thread CPU fallback MediaPipe adapter (uses shared ES Module WASM).
+ * Production Main-Thread GPU/CPU fallback MediaPipe adapter (uses shared ES Module WASM).
  */
 async function createMainThreadAdapter({ visionBundleUrl, wasmBaseUrl, modelBytes }) {
   const { FilesetResolver, PoseLandmarker } = await import(visionBundleUrl);
   const fileset = await FilesetResolver.forVisionTasks(wasmBaseUrl, true);
-  const landmarker = await PoseLandmarker.createFromOptions(fileset, {
-    baseOptions: {
-      modelAssetBuffer: modelBytes,
-      delegate: 'CPU',
-    },
+  const baseCfg = {
     runningMode: 'IMAGE',
     numPoses: 1,
     minPoseDetectionConfidence: 0.35,
     minPosePresenceConfidence: 0.35,
     minTrackingConfidence: 0.35,
     outputSegmentationMasks: false,
-  });
+  };
+  let landmarker = null;
+  if (hasMainThreadWebGL2()) {
+    try {
+      landmarker = await PoseLandmarker.createFromOptions(fileset, {
+        ...baseCfg,
+        baseOptions: {
+          modelAssetBuffer: modelBytes instanceof Uint8Array ? modelBytes.slice() : modelBytes,
+          delegate: 'GPU',
+        },
+      });
+    } catch {
+      landmarker = null;
+    }
+  }
+  if (!landmarker) {
+    landmarker = await PoseLandmarker.createFromOptions(fileset, {
+      ...baseCfg,
+      baseOptions: {
+        modelAssetBuffer: modelBytes instanceof Uint8Array ? modelBytes.slice() : modelBytes,
+        delegate: 'CPU',
+      },
+    });
+  }
   let currentMode = 'IMAGE';
   let lastTs = -1;
   let videoClockOffsetMs = 0;
@@ -612,9 +640,9 @@ export function createPoseService(options = {}) {
       const cache = await safeCacheOpen(getCacheStorage(), cacheName);
       const primaryCacheKey = modelUrls[0];
 
-      // 1. Check Cache API first
-      if (cache) {
-        const hit = await safeCacheMatch(cache, modelUrls);
+      // 1. Check Cache API ONLY for the primary (highest-priority) model URL first
+      if (cache && primaryCacheKey) {
+        const hit = await safeCacheMatch(cache, [primaryCacheKey]);
         if (hit) {
           try {
             const buf = await hit.response.arrayBuffer();
@@ -639,16 +667,46 @@ export function createPoseService(options = {}) {
         }
       }
 
-      // 2. Network fetch across modelUrls with streaming 0..100% progress
-      if (!fetchImpl) {
-        throw makeTaggedError('Fetch API unavailable to download pose model.', 'OFFLINE_MODEL_UNAVAILABLE');
-      }
-
+      // 2. Walk modelUrls in priority order (network fetch or cached fallback) without poisoning primary key
       let lastErr = null;
       let sawCorrupt = false;
       let sawNetworkError = false;
 
-      for (const url of modelUrls) {
+      for (let idx = 0; idx < modelUrls.length; idx += 1) {
+        const url = modelUrls[idx];
+
+        // For fallback URLs (idx > 0), reuse a cached copy if present before hitting network
+        if (idx > 0 && cache) {
+          const fallbackHit = await safeCacheMatch(cache, [url]);
+          if (fallbackHit) {
+            try {
+              const buf = await fallbackHit.response.arrayBuffer();
+              const bytes = new Uint8Array(buf);
+              if (isValidTaskModelBytes(bytes, expectedModelBytes)) {
+                cachedModelBytes = bytes;
+                cachedModelUrl = fallbackHit.key;
+                cachedModelFromCache = true;
+                emitProgress(100);
+                return {
+                  bytes,
+                  byteLength: bytes.byteLength,
+                  fromCache: true,
+                  url: fallbackHit.key,
+                };
+              }
+            } catch {
+              // Evict corrupt fallback entry below
+            }
+            await safeCacheDelete(cache, fallbackHit.key);
+          }
+        }
+
+        if (!fetchImpl) {
+          sawNetworkError = true;
+          lastErr = makeTaggedError('Fetch API unavailable to download pose model.', 'OFFLINE_MODEL_UNAVAILABLE');
+          continue;
+        }
+
         try {
           const res = await fetchImpl(url);
           if (!res || !res.ok) {
@@ -704,7 +762,7 @@ export function createPoseService(options = {}) {
           }
 
           if (cache) {
-            await safeCachePut(cache, primaryCacheKey, bytes);
+            await safeCachePut(cache, url, bytes);
           }
 
           cachedModelBytes = bytes;
@@ -1018,6 +1076,15 @@ export function createPoseService(options = {}) {
     return state;
   }
 
+  function getModelInfo() {
+    return {
+      url: cachedModelUrl,
+      byteLength: cachedModelBytes ? cachedModelBytes.byteLength : 0,
+      isHeavy: Boolean(cachedModelUrl && /heavy/i.test(cachedModelUrl)),
+      fromCache: cachedModelFromCache,
+    };
+  }
+
   function dispose() {
     disposed = true;
     currentRequestId += 1;
@@ -1053,6 +1120,7 @@ export function createPoseService(options = {}) {
   return {
     detect,
     getState,
+    getModelInfo,
     warmCache,
     dispose,
   };

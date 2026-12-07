@@ -6,15 +6,23 @@
  * is loaded natively via dynamic ES import().
  */
 
-// Route harmless TFLite Emscripten INFO stderr messages to console.info
+// Route harmless TFLite Emscripten INFO / delegate logs to console.info
 const _origConsoleError = console.error.bind(console);
 console.error = (...args) => {
-  if (typeof args[0] === 'string' && args[0].startsWith('INFO:')) {
+  if (typeof args[0] === 'string' && /^(?:INFO:|WARNING:\s*Created TensorFlow Lite)/i.test(args[0])) {
     console.info(...args);
     return;
   }
   _origConsoleError(...args);
 };
+
+function hasWorkerWebGL2() {
+  try {
+    return typeof OffscreenCanvas !== 'undefined' && Boolean(new OffscreenCanvas(1, 1).getContext('webgl2'));
+  } catch {
+    return false;
+  }
+}
 
 let landmarker = null;
 let currentRunningMode = 'IMAGE';
@@ -64,18 +72,38 @@ self.addEventListener('message', async (event) => {
           ? modelBuffer
           : new Uint8Array(modelBuffer);
 
-      landmarker = await PoseLandmarker.createFromOptions(fileset, {
-        baseOptions: {
-          modelAssetBuffer: modelBytes,
-          delegate: 'CPU',
-        },
+      const baseCfg = {
         runningMode: 'IMAGE',
         numPoses: 1,
         minPoseDetectionConfidence: 0.35,
         minPosePresenceConfidence: 0.35,
         minTrackingConfidence: 0.35,
         outputSegmentationMasks: false,
-      });
+      };
+
+      if (hasWorkerWebGL2()) {
+        try {
+          landmarker = await PoseLandmarker.createFromOptions(fileset, {
+            ...baseCfg,
+            baseOptions: {
+              modelAssetBuffer: modelBytes.slice(),
+              delegate: 'GPU',
+            },
+          });
+        } catch {
+          landmarker = null;
+        }
+      }
+
+      if (!landmarker) {
+        landmarker = await PoseLandmarker.createFromOptions(fileset, {
+          ...baseCfg,
+          baseOptions: {
+            modelAssetBuffer: modelBytes,
+            delegate: 'CPU',
+          },
+        });
+      }
       currentRunningMode = 'IMAGE';
       lastVideoTimestampMs = -1;
       videoClockOffsetMs = 0;

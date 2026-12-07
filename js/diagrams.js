@@ -2,17 +2,287 @@
  * VeloFit v5.3 — Interactive Full-Body Pain Map + Dedicated Close-Up Illustrations
  */
 
-import { t, tLandmark, tPain } from './i18n.js?v=28';
+import { t, tLandmark, tPain } from './i18n.js?v=29';
+import { formatCm } from './units.js';
 
-export function renderPaintersTapeSvg() {
+// Calibrated (% of 16:9 image) to images/tape-instruction-side.jpg
+const TAPE_SIDE_DOTS = {
+  hip:      { x: 44.0, y: 35.0, num: '1' },
+  hipWrong: { x: 43.0, y: 25.5 },
+  knee:     { x: 51.8, y: 54.5, num: '2' },
+  ankle:    { x: 50.1, y: 75.5, num: '3' },
+  foot:     { x: 53.7, y: 81.2, num: '4' }
+};
+
+// Calibrated (% of 16:9 image) to images/tape-instruction-rear.jpg
+const TAPE_REAR_DOTS = {
+  psisL:     { x: 47.4, y: 26.5 },
+  psisR:     { x: 52.8, y: 26.5 },
+  seatTop:   { x: 50.1, y: 44.0 },
+  seatBot:   { x: 50.1, y: 46.8 },
+  kneeL:     { x: 45.8, y: 58.0 },
+  kneeR:     { x: 54.2, y: 53.8 },
+  achillesL: { x: 46.0, y: 71.2 },
+  achillesR: { x: 54.2, y: 65.0 }
+};
+
+function computeZoomTransform(focusX, focusY, scale) {
+  if (!(scale > 1.01)) return 'translate(0%, 0%) scale(1)';
+  const minT = 100 * (1 - scale);
+  const clampT = (val) => Math.max(minT, Math.min(0, val));
+  const tx = clampT(50 - scale * focusX).toFixed(2);
+  const ty = clampT(50 - scale * focusY).toFixed(2);
+  return `translate(${tx}%, ${ty}%) scale(${scale.toFixed(2)})`;
+}
+
+export function renderPaintersTapeSvg(units = 'metric') {
+  const hipDrop = formatCm(10, units);
   return `
     <div style="position:relative;border-radius:12px;overflow:hidden;border:1px solid var(--color-border);background:#0f1412;">
-      <img src="./images/cyclist-tape-guide.jpg" alt="Painter's tape placement on cycling joints" style="width:100%;height:auto;display:block;" />
+      <img src="./images/tape-instruction-side.jpg" alt="Painter's tape placement on cycling joints" style="width:100%;height:auto;display:block;" />
       <div style="padding:0.5rem 0.7rem;font-size:0.75rem;color:var(--color-text-muted);background:var(--color-surface-subtle);text-align:center;line-height:1.4;">
-        ${t('tapeCaptionHtml')}
+        ${t('tapeCaptionHtml', { hipDrop })}
       </div>
     </div>
   `;
+}
+
+export function mountTapeVideoGuide(container, { units = 'metric', autoplay = true } = {}) {
+  if (!container) return () => {};
+  const hipDrop = formatCm(10, units);
+  const dotSize = units === 'imperial' ? '3/4"' : '2×2 cm';
+  const prefersReduced =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const steps = [
+    {
+      view: 'side',
+      scale: 1,
+      focus: { x: 50, y: 50 },
+      dots: ['hip', 'knee', 'ankle', 'foot'],
+      showWrongHip: false,
+      pillKey: 'tapeStep0Pill',
+      titleKey: 'tapeStep0Title',
+      textKey: 'tapeStep0Text'
+    },
+    {
+      view: 'side',
+      scale: 2.25,
+      focus: { x: 44.0, y: 31.5 },
+      dots: ['hip'],
+      showWrongHip: true,
+      pillKey: 'tapeStep1Pill',
+      titleKey: 'tapeStep1Title',
+      textKey: 'tapeStep1Text'
+    },
+    {
+      view: 'side',
+      scale: 2.25,
+      focus: { x: 51.8, y: 54.5 },
+      dots: ['knee'],
+      showWrongHip: false,
+      pillKey: 'tapeStep2Pill',
+      titleKey: 'tapeStep2Title',
+      textKey: 'tapeStep2Text'
+    },
+    {
+      view: 'side',
+      scale: 2.3,
+      focus: { x: 50.1, y: 74.0 },
+      dots: ['ankle'],
+      showWrongHip: false,
+      pillKey: 'tapeStep3Pill',
+      titleKey: 'tapeStep3Title',
+      textKey: 'tapeStep3Text'
+    },
+    {
+      view: 'side',
+      scale: 2.3,
+      focus: { x: 53.7, y: 81.2 },
+      dots: ['foot'],
+      showWrongHip: false,
+      pillKey: 'tapeStep4Pill',
+      titleKey: 'tapeStep4Title',
+      textKey: 'tapeStep4Text'
+    },
+    {
+      view: 'rear',
+      scale: 1.38,
+      focus: { x: 50.1, y: 49.0 },
+      dots: Object.keys(TAPE_REAR_DOTS),
+      showWrongHip: false,
+      pillKey: 'tapeStep5Pill',
+      titleKey: 'tapeStep5Title',
+      textKey: 'tapeStep5Text'
+    }
+  ];
+
+  let activeIdx = 0;
+  let playing = Boolean(autoplay && !prefersReduced);
+  let timerId = null;
+
+  container.innerHTML = `
+    <div class="vf-tape-player" data-testid="tape-video-player">
+      <div class="vf-tape-stage">
+        <div class="vf-tape-viewport" data-role="viewport">
+          <img class="vf-tape-img" data-role="img" src="./images/tape-instruction-side.jpg" alt="" />
+          <div data-role="overlays"></div>
+        </div>
+        <div class="vf-tape-hud-top">
+          <span class="vf-tape-step-badge" data-role="badge"></span>
+        </div>
+        <div class="vf-tape-progress">
+          <div class="vf-tape-progress-fill" data-role="progress"></div>
+        </div>
+      </div>
+      <div class="vf-tape-caption-bar" data-role="caption"></div>
+      <div class="vf-tape-controls">
+        <div class="vf-row" style="gap:0.35rem;">
+          <button type="button" class="vf-btn vf-btn--secondary vf-btn--sm" data-role="prev" aria-label="${t('tapeVidPrev')}">${t('tapeVidPrev')}</button>
+          <button type="button" class="vf-btn vf-btn--primary vf-btn--sm" data-role="play"></button>
+          <button type="button" class="vf-btn vf-btn--secondary vf-btn--sm" data-role="next" aria-label="${t('tapeVidNext')}">${t('tapeVidNext')}</button>
+        </div>
+        <div class="vf-tape-pills" data-role="pills">
+          ${steps
+            .map(
+              (s, i) =>
+                `<button type="button" class="vf-tape-pill" data-step-idx="${i}">${t(s.pillKey)}</button>`
+            )
+            .join('')}
+        </div>
+      </div>
+    </div>
+  `;
+
+  const viewportEl = container.querySelector('[data-role="viewport"]');
+  const imgEl = container.querySelector('[data-role="img"]');
+  const overlaysEl = container.querySelector('[data-role="overlays"]');
+  const badgeEl = container.querySelector('[data-role="badge"]');
+  const captionEl = container.querySelector('[data-role="caption"]');
+  const progressEl = container.querySelector('[data-role="progress"]');
+  const playBtn = container.querySelector('[data-role="play"]');
+  const prevBtn = container.querySelector('[data-role="prev"]');
+  const nextBtn = container.querySelector('[data-role="next"]');
+  const pillsEl = container.querySelector('[data-role="pills"]');
+
+  function clearAdvanceTimer() {
+    if (timerId !== null) {
+      clearInterval(timerId);
+      timerId = null;
+    }
+  }
+
+  function renderStep() {
+    if (!container.isConnected) {
+      clearAdvanceTimer();
+      return;
+    }
+    const st = steps[activeIdx];
+    const targetSrc = st.view === 'rear' ? './images/tape-instruction-rear.jpg' : './images/tape-instruction-side.jpg';
+    const title = t(st.titleKey);
+    if (imgEl && !imgEl.getAttribute('src')?.endsWith(targetSrc.slice(1))) {
+      imgEl.setAttribute('src', targetSrc);
+    }
+    if (imgEl) imgEl.setAttribute('alt', title);
+
+    if (overlaysEl) {
+      const dotTable = st.view === 'rear' ? TAPE_REAR_DOTS : TAPE_SIDE_DOTS;
+      const smallCls = st.view === 'rear' ? ' vf-tape-ring--sm' : '';
+      let html = st.dots
+        .map((key) => {
+          const pt = dotTable[key];
+          if (!pt) return '';
+          const badge = pt.num ? `<span class="vf-tape-num">${pt.num}</span>` : '';
+          return `<div class="vf-tape-ring${smallCls}" style="left:${pt.x}%;top:${pt.y}%;"><span class="vf-tape-ring-pulse"></span>${badge}</div>`;
+        })
+        .join('');
+      if (st.showWrongHip) {
+        const w = TAPE_SIDE_DOTS.hipWrong;
+        html += `<div class="vf-tape-wrong" style="left:${w.x}%;top:${w.y}%;">${t('tapeVidNotHere')}</div>`;
+      }
+      overlaysEl.innerHTML = html;
+    }
+
+    if (viewportEl) {
+      viewportEl.style.setProperty('--vf-inv-scale', String((1 / (st.scale || 1)).toFixed(3)));
+      viewportEl.style.transform = computeZoomTransform(st.focus.x, st.focus.y, st.scale);
+    }
+    if (badgeEl) {
+      badgeEl.textContent = t('tapeVidStepBadge', { cur: activeIdx + 1, total: steps.length, title });
+    }
+    if (captionEl) {
+      captionEl.textContent = t(st.textKey, { hipDrop, dotSize });
+    }
+    if (playBtn) {
+      playBtn.textContent = t(playing ? 'tapeVidPause' : 'tapeVidPlay');
+    }
+    if (progressEl) {
+      progressEl.classList.remove('is-playing');
+      void progressEl.offsetWidth;
+      if (playing) progressEl.classList.add('is-playing');
+    }
+    if (pillsEl) {
+      pillsEl.querySelectorAll('.vf-tape-pill').forEach((btn, idx) => {
+        btn.classList.toggle('active', idx === activeIdx);
+      });
+    }
+  }
+
+  function startAdvanceTimer() {
+    clearAdvanceTimer();
+    if (!playing) return;
+    timerId = setInterval(() => {
+      if (!container.isConnected) {
+        clearAdvanceTimer();
+        return;
+      }
+      activeIdx = (activeIdx + 1) % steps.length;
+      renderStep();
+    }, 3800);
+  }
+
+  function stopPlaying() {
+    playing = false;
+    clearAdvanceTimer();
+  }
+
+  playBtn?.addEventListener('click', () => {
+    playing = !playing;
+    renderStep();
+    if (playing) startAdvanceTimer();
+    else clearAdvanceTimer();
+  });
+
+  prevBtn?.addEventListener('click', () => {
+    stopPlaying();
+    activeIdx = (activeIdx - 1 + steps.length) % steps.length;
+    renderStep();
+  });
+
+  nextBtn?.addEventListener('click', () => {
+    stopPlaying();
+    activeIdx = (activeIdx + 1) % steps.length;
+    renderStep();
+  });
+
+  pillsEl?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-step-idx]');
+    if (!btn) return;
+    const idx = Number(btn.getAttribute('data-step-idx'));
+    if (!Number.isInteger(idx) || idx < 0 || idx >= steps.length) return;
+    stopPlaying();
+    activeIdx = idx;
+    renderStep();
+  });
+
+  renderStep();
+  if (playing) startAdvanceTimer();
+
+  return () => {
+    clearAdvanceTimer();
+  };
 }
 
 // Overview body map coordinates on images/cyclist-anatomy-base.jpg (16:9)
