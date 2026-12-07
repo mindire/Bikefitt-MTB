@@ -10,13 +10,17 @@
 
 import {
   BIKE_PROFILES,
+  HANDS_OFF_BALANCE_PROMPT,
   LANDMARK_META,
   LANDMARK_ORDER,
   PAIN_BY_ID,
   PAIN_DATABASE,
+  REAR_VIEW_CAVEAT,
+  REAR_VIEW_MARKERS,
   STATIC_VS_DYNAMIC_NOTE,
+  getDisciplineTargets,
   getPhotoProtocol
-} from './kb.js';
+} from './kb.js?v=24';
 import {
   cmToInputValue,
   formatCm,
@@ -27,20 +31,24 @@ import {
 } from './units.js';
 import {
   METRIC_KEYS,
+  analyzeMtbAttackPosition,
   computeBaselineCalculator,
+  computeBikeCalibration,
+  computeDynamicSummary,
+  computeFitConfidence,
   computeFitScore,
   computeMetrics,
   evaluateStatus,
   extractPainRisks,
   generateRecommendations,
   mirrorLandmarks
-} from './biomechanics.js?v=21';
+} from './biomechanics.js?v=24';
 import { createDemoRider, getDefaultLandmarks } from './demo-generator.js';
 import { POSE_STATES, createPoseService } from './pose-service.js?v=21';
-import { compressPhotoForStorage, storage } from './storage.js';
-import { createCanvasEditor, loadNormalizedImage } from './canvas-editor.js?v=22';
+import { compressPhotoForStorage, storage } from './storage.js?v=24';
+import { createCanvasEditor, loadNormalizedImage } from './canvas-editor.js?v=24';
 import { createCameraController } from './camera.js?v=22';
-import { createHistoryController } from './history-ui.js';
+import { createHistoryController } from './history-ui.js?v=24';
 import {
   analyzeCapturedFrames,
   analyzeRearViewFile,
@@ -50,13 +58,13 @@ import {
   drawAngleGraph,
   drawDynamicFrame,
   refineYellowTapeMarkers
-} from './video-analyzer.js?v=22';
+} from './video-analyzer.js?v=24';
 import {
   renderInteractivePainMap,
   renderPainZoneSvg,
   renderPaintersTapeSvg,
   renderPinGuideSvg
-} from './diagrams.js';
+} from './diagrams.js?v=24';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -85,7 +93,11 @@ const state = {
   bikeType: 'road_endurance',
   activeBikeId: null,
   inseamCm: 82,
+  heightCm: 176,
   shoulderCm: 42,
+  crankLengthMm: 172.5,
+  pedalType: 'road_clipless',
+  mtbPosture: 'seated', // 'seated' | 'attack'
   facingRight: true,
   selectedPainId: 'knee_front',
   selectedPin: 'knee',
@@ -99,6 +111,8 @@ const state = {
   aiMeta: null,
   aiHints: [],
   userOverridden: false,
+  usedTapeSnap: false,
+  calibration: null,
   lastSavedBikeId: null,
   dynamicClip: null,
   dynamicFrameIdx: 0,
@@ -189,14 +203,21 @@ function applyUnits(unit, { persist = true } = {}) {
 function syncBodyInputsFromState() {
   const step1In = document.getElementById('step1-inseam-input');
   const calcIn = document.getElementById('calc-inseam-input');
+  const calcHt = document.getElementById('calc-height-input');
   const calcSh = document.getElementById('calc-shoulder-input');
+  const calcCrank = document.getElementById('calc-crank-select');
+  const calcPedal = document.getElementById('calc-pedal-select');
 
   const inseamVal = cmToInputValue(state.inseamCm, state.units);
+  const heightVal = cmToInputValue(state.heightCm, state.units);
   const shoulderVal = cmToInputValue(state.shoulderCm, state.units);
 
   if (step1In && document.activeElement !== step1In) step1In.value = inseamVal;
   if (calcIn && document.activeElement !== calcIn) calcIn.value = inseamVal;
+  if (calcHt && document.activeElement !== calcHt) calcHt.value = heightVal;
   if (calcSh && document.activeElement !== calcSh) calcSh.value = shoulderVal;
+  if (calcCrank) calcCrank.value = String(state.crankLengthMm);
+  if (calcPedal) calcPedal.value = state.pedalType;
 
   updateInseamHint();
 }
@@ -214,7 +235,6 @@ function handleInseamInput(rawValue, sourceId) {
   state.inseamCm = cm;
   storage.savePreferences({ inseamCm: cm });
 
-  // Sync the other inseam input
   const otherId = sourceId === 'step1-inseam-input' ? 'calc-inseam-input' : 'step1-inseam-input';
   const otherEl = document.getElementById(otherId);
   if (otherEl) otherEl.value = cmToInputValue(cm, state.units);
@@ -222,6 +242,13 @@ function handleInseamInput(rawValue, sourceId) {
   updateInseamHint();
   renderCalculator();
   if (state.step === 3) renderReport();
+}
+
+function handleHeightInput(rawValue) {
+  const cm = inputValueToCm(rawValue, state.units);
+  if (cm === null || cm < 130 || cm > 220) return;
+  state.heightCm = cm;
+  renderCalculator();
 }
 
 function handleShoulderInput(rawValue) {
@@ -317,12 +344,94 @@ function renderBikeProfiles() {
     .join('');
 }
 
+function getActiveBikeMeta() {
+  if (!historyCtrl || !state.activeBikeId) return null;
+  const bikes = historyCtrl.getBikes ? historyCtrl.getBikes() : [];
+  return bikes.find((b) => b.id === state.activeBikeId) || null;
+}
+
+function updateMtbContextUi() {
+  const profile = BIKE_PROFILES[state.bikeType] || BIKE_PROFILES.road_endurance;
+  const isMtb = profile.category === 'mtb';
+  const bikeMeta = getActiveBikeMeta();
+
+  const sagBanner = document.getElementById('mtb-sag-banner');
+  if (sagBanner) {
+    const showSag = isMtb && (bikeMeta?.suspensionType === 'full_suspension' || state.bikeType === 'mtb_trail');
+    sagBanner.classList.toggle('vf-hidden', !showSag);
+  }
+
+  const postureSwitch = document.getElementById('mtb-posture-switch');
+  const attackCue = document.getElementById('mtb-attack-cue');
+  if (!isMtb && state.mtbPosture === 'attack') {
+    state.mtbPosture = 'seated';
+  }
+  if (postureSwitch) postureSwitch.classList.toggle('vf-hidden', !isMtb);
+  const seatedBtn = document.getElementById('mtb-posture-seated');
+  const attackBtn = document.getElementById('mtb-posture-attack');
+  if (seatedBtn) {
+    seatedBtn.classList.toggle('active', state.mtbPosture !== 'attack');
+    seatedBtn.setAttribute('aria-selected', state.mtbPosture !== 'attack' ? 'true' : 'false');
+  }
+  if (attackBtn) {
+    attackBtn.classList.toggle('active', state.mtbPosture === 'attack');
+    attackBtn.setAttribute('aria-selected', state.mtbPosture === 'attack' ? 'true' : 'false');
+  }
+  if (attackCue) attackCue.classList.toggle('vf-hidden', !(isMtb && state.mtbPosture === 'attack'));
+
+  // Sync default wheelbase for Step 2 Bike-Plane Calibration
+  const wbInput = document.getElementById('cal-wheelbase-input');
+  if (wbInput && !wbInput.dataset.touched) {
+    wbInput.value = String(profile.defaultWheelbaseMm || 1005);
+  }
+  const crankSel = document.getElementById('cal-crank-select');
+  if (crankSel && bikeMeta?.crankLengthMm) {
+    crankSel.value = String(bikeMeta.crankLengthMm);
+  }
+}
+
+function recomputeDynamicSummary() {
+  if (!state.dynamicClip?.frames?.length) return;
+  state.dynamicClip.summary = computeDynamicSummary(
+    state.dynamicClip.frames,
+    state.bikeType,
+    state.dynamicClip.width,
+    state.dynamicClip.height,
+    state.dynamicClip.facingRight,
+    state.calibration
+  );
+  renderDynamicMetricsStrip(state.dynamicClip);
+}
+
+function updateCalibrationUi() {
+  const statusEl = document.getElementById('cal-status-text');
+  const clearBtn = document.getElementById('cal-clear-btn');
+  if (!statusEl) return;
+  if (state.calibration) {
+    const cal = state.calibration;
+    statusEl.innerHTML = cal.hasAutoLevel
+      ? `<strong style="color:var(--color-accent);">Bike-Plane Calibrated:</strong> Auto-leveled ${cal.tiltDeg > 0 ? '+' : ''}${cal.tiltDeg.toFixed(1)}° · ${cal.mmPerPx.toFixed(2)} mm/px (${cal.referenceMm} mm wheelbase)`
+      : `<strong style="color:var(--color-accent);">Crank Scale Calibrated:</strong> ${cal.mmPerPx.toFixed(2)} mm/px (${cal.referenceMm} mm crank)`;
+    if (clearBtn) clearBtn.classList.remove('vf-hidden');
+  } else {
+    statusEl.innerHTML = 'Optional: tap <strong>Calibrate Axles</strong> (Rear → Front Axle) to auto-level floor tilt &amp; measure true mm.';
+    if (clearBtn) clearBtn.classList.add('vf-hidden');
+  }
+}
+
 function selectBikeType(bikeTypeId) {
   if (!BIKE_PROFILES[bikeTypeId]) return;
   state.bikeType = bikeTypeId;
+  // Auto-sync calculator pedal default when switching disciplines
+  if (bikeTypeId === 'mtb_trail') state.pedalType = 'mtb_flat';
+  else if (bikeTypeId === 'mtb_xc') state.pedalType = 'mtb_spd';
+  else if (bikeTypeId === 'road_endurance' || bikeTypeId === 'road_race') state.pedalType = 'road_clipless';
   storage.savePreferences({ bikeType: bikeTypeId });
   renderBikeProfiles();
+  updateMtbContextUi();
+  syncBodyInputsFromState();
   renderCalculator();
+  recomputeDynamicSummary();
   if (state.step === 2) {
     syncEditorData();
     renderLiveAngles();
@@ -340,6 +449,7 @@ function renderActiveBikeSelect(bikes = [], activeBikeId = null) {
   sel.innerHTML = opts.join('');
   sel.value = activeBikeId && bikes.some((b) => b.id === activeBikeId) ? activeBikeId : '';
   state.activeBikeId = sel.value || null;
+  updateMtbContextUi();
 }
 
 function renderPhotoProtocol() {
@@ -409,6 +519,9 @@ async function ingestRealPhoto(source) {
   try {
     stopDynamicPlayback();
     state.dynamicClip = null;
+    state.calibration = null;
+    state.usedTapeSnap = false;
+    updateCalibrationUi();
     const dynPanel = document.getElementById('dynamic-video-panel');
     if (dynPanel) dynPanel.classList.add('vf-hidden');
 
@@ -433,6 +546,7 @@ async function ingestRealPhoto(source) {
         landmarks: state.landmarks,
         bikeType: state.bikeType,
         facingRight: state.facingRight,
+        calibration: null,
         clearUndo: true
       });
     }
@@ -485,7 +599,11 @@ async function runAiDetection({ force = false } = {}) {
 
   if (result.status === POSE_STATES.SNAPPED_HIGH || result.status === POSE_STATES.SNAPPED_CHECK) {
     if (canvasEditor) canvasEditor.pushUndoSnapshot();
-    const refined = refineYellowTapeMarkers(result.landmarks, state.photoImage);
+    const enableTapeSnap = Boolean(document.getElementById('ai-tape-toggle')?.checked);
+    const refined = enableTapeSnap
+      ? refineYellowTapeMarkers(result.landmarks, state.photoImage)
+      : result.landmarks;
+    state.usedTapeSnap = Object.values(refined || {}).some((l) => l?.tapeLocked);
     state.landmarks = cloneLandmarks(refined);
     state.aiSnapshotLandmarks = cloneLandmarks(refined);
     if (typeof result.facingRight === 'boolean') {
@@ -535,6 +653,14 @@ async function runAiDetection({ force = false } = {}) {
 }
 
 async function loadDemo(kind = 'road', navigate = true) {
+  stopDynamicPlayback();
+  state.dynamicClip = null;
+  state.calibration = null;
+  state.usedTapeSnap = false;
+  updateCalibrationUi();
+  const dynPanel = document.getElementById('dynamic-video-panel');
+  if (dynPanel) dynPanel.classList.add('vf-hidden');
+
   const demo = createDemoRider(kind);
   const isMtb = kind === 'mtb';
   const irlSrc = isMtb ? './images/demo-mtb.jpg' : './images/cyclist-tape-guide.jpg';
@@ -603,7 +729,8 @@ function syncEditorData() {
     photoHeight: state.photoHeight,
     landmarks: state.landmarks,
     bikeType: state.bikeType,
-    facingRight: state.facingRight
+    facingRight: state.facingRight,
+    calibration: state.calibration
   });
 }
 
@@ -652,18 +779,25 @@ function renderBonyCue() {
 function renderLiveAngles() {
   const grid = document.getElementById('live-angles-grid');
   if (!grid) return;
-  const metrics = computeMetrics(state.landmarks, state.photoWidth, state.photoHeight, state.facingRight);
-  const profile = BIKE_PROFILES[state.bikeType] || BIKE_PROFILES.road_endurance;
+  const metrics = computeMetrics(
+    state.landmarks,
+    state.photoWidth,
+    state.photoHeight,
+    state.facingRight,
+    state.calibration
+  );
+  const isDynamic = Boolean(state.dynamicClip?.summary);
+  const targets = getDisciplineTargets(state.bikeType, isDynamic);
   const shortLabels = {
     kneeFlex: 'Knee Flex',
     torso: 'Torso',
     shoulder: 'Shoulder',
     elbow: 'Elbow',
-    hip: 'Hip BDC'
+    hip: 'Hip'
   };
 
   grid.innerHTML = METRIC_KEYS.map((k) => {
-    const tg = profile.targets[k];
+    const tg = targets[k];
     const val = metrics[k];
     const st = evaluateStatus(val, tg);
     const dotColor =
@@ -678,7 +812,7 @@ function renderLiveAngles() {
           <span class="vf-card-subtitle">${escapeHtml(shortLabels[k])}</span>
           <span class="vf-conf-dot" style="background:${dotColor}"></span>
         </div>
-        <strong class="vf-mono vf-tabular" style="font-size:1rem;">${val.toFixed(1).replace(/\.0$/, '')}°</strong>
+        <strong class="vf-mono vf-tabular" style="font-size:1rem;">${Math.round(val)}°</strong>
         <span class="vf-card-subtitle vf-mono">Target ${tg.min}–${tg.max}°</span>
       </div>
     `;
@@ -686,18 +820,102 @@ function renderLiveAngles() {
 }
 
 // =========================================================================
-// STEP 3: FIT REPORT, PAIN BADGES, SAVE FIT & COPY SUMMARY
+// STEP 3: FIT REPORT, CONFIDENCE LAYER, MTB ATTACK, SAVE FIT & COPY SUMMARY
 // =========================================================================
-function renderReport() {
-  const metrics = computeMetrics(state.landmarks, state.photoWidth, state.photoHeight, state.facingRight);
+/**
+ * Single source of truth for Step 3 Fit Score, Confidence, Angle Bars, Adjustments, PNG Card, Copy, and Save:
+ * - In Dynamic Video mode: ALWAYS evaluates the overall multi-revolution video dynamics across ALL steady frames
+ *   (Peak Extension knee/hip, Peak Flexion/TDC hip, Masked High Saddle, Ankling Delta, Bike-Relative Hip Bounce mm,
+ *   Informational Knee-to-Spindle Offset mm, and all-frame averaged torso/shoulder/elbow).
+ * - In MTB Standing Attack Position mode: runs dedicated standing attack biomechanics.
+ * - In Static Photo mode: evaluates the auto-leveled side-profile photo landmarks.
+ */
+function getActiveReportContext(unitsOverride) {
   const profile = BIKE_PROFILES[state.bikeType] || BIKE_PROFILES.road_endurance;
-  const isDynamic = Boolean(state.dynamicClip?.summary);
-  // Dynamic pedaling reads ~5° more flexed than static; adjust kneeFlex target to 30°-40° when in Dynamic Video mode
-  const effectiveMetrics = isDynamic
-    ? { ...metrics, kneeFlex: Math.max(0, metrics.kneeFlex - 5) }
-    : metrics;
-  const scoreObj = computeFitScore(effectiveMetrics, state.bikeType);
-  const recs = generateRecommendations(effectiveMetrics, state.bikeType, state.inseamCm, state.units);
+  const units = unitsOverride || state.units;
+  const clip = state.dynamicClip;
+  const dyn = clip?.summary || null;
+  const isDynamic = Boolean(dyn);
+  const isMtbAttack = profile.category === 'mtb' && state.mtbPosture === 'attack' && !isDynamic;
+  const bikeMeta = getActiveBikeMeta();
+
+  const attackReport = isMtbAttack
+    ? analyzeMtbAttackPosition(
+        state.landmarks,
+        state.bikeType,
+        state.photoWidth,
+        state.photoHeight,
+        state.facingRight,
+        state.calibration,
+        units
+      )
+    : null;
+
+  const metrics = isDynamic
+    ? { ...(dyn.overallMetrics || dyn.bdcMetrics) }
+    : computeMetrics(
+        state.landmarks,
+        state.photoWidth,
+        state.photoHeight,
+        state.facingRight,
+        state.calibration
+      );
+
+  const scoreObj = isMtbAttack
+    ? {
+        score: attackReport.score,
+        colorToken: attackReport.colorToken,
+        headline: attackReport.headline,
+        statuses: {}
+      }
+    : computeFitScore(metrics, state.bikeType, {
+        isDynamic,
+        dynamicSummary: dyn
+      });
+
+  const recs = isMtbAttack
+    ? attackReport.checks.map((c, idx) => ({
+        stepNumber: idx + 1,
+        area: c.label,
+        headline: `${c.valueText} (target ${c.targetText})`,
+        detail: c.detail,
+        status: c.status,
+        preventsIds: c.id === 'elbow_flex' || c.id === 'wrist_levers' ? ['hands_wrists', 'neck_shoulder'] : [],
+        preventsLabels: []
+      }))
+    : generateRecommendations(metrics, state.bikeType, state.inseamCm, units, dyn, { bikeMeta });
+
+  const confidence = computeFitConfidence({
+    isDynamic,
+    strokeCount: dyn?.strokeCount || 0,
+    calibration: state.calibration,
+    usedTapeSnap: Boolean(state.usedTapeSnap || Object.values(state.landmarks || {}).some((l) => l?.tapeLocked)),
+    userAdjusted: Boolean(state.userOverridden)
+  });
+
+  // For saving sessions from a dynamic clip, always store the representative Peak Extension frame & landmarks
+  const bdcFrame = isDynamic ? clip.frames?.[dyn.bdcIndex] || clip.frames?.[0] : null;
+  const representativeImage = bdcFrame?.image || state.photoImage;
+  const representativeLandmarks = bdcFrame?.landmarks || state.landmarks;
+
+  return {
+    profile,
+    isDynamic,
+    isMtbAttack,
+    attackReport,
+    dyn,
+    metrics,
+    scoreObj,
+    recs,
+    confidence,
+    representativeImage,
+    representativeLandmarks
+  };
+}
+
+function renderReport() {
+  const { profile, isDynamic, isMtbAttack, attackReport, dyn, metrics, scoreObj, recs, confidence } =
+    getActiveReportContext();
 
   // Score ring + unified headline
   const ring = document.getElementById('score-ring');
@@ -714,53 +932,122 @@ function renderReport() {
 
   const bikeLabelEl = document.getElementById('report-bike-label');
   if (bikeLabelEl) {
-    const modeTag = isDynamic ? 'Dynamic Video' : 'Static Photo';
+    const modeTag = isMtbAttack
+      ? 'MTB Standing Attack Position'
+      : isDynamic
+        ? `Dynamic Video (${dyn.frameCount} frames · ${dyn.strokeCount || 1} steady ${dyn.strokeCount === 1 ? 'rev' : 'revs'})`
+        : 'Static 6 o’clock Photo';
     bikeLabelEl.textContent = `${profile.name} · ${modeTag} · ${state.units === 'metric' ? 'Metric (mm)' : 'Imperial (in)'}`;
   }
 
-  // 5 Angle Bars
-  const barsWrap = document.getElementById('angle-bars-list');
-  if (barsWrap) {
-    barsWrap.innerHTML = METRIC_KEYS.map((k) => {
-      const val = metrics[k];
-      const baseTg = profile.targets[k];
-      const tg =
-        isDynamic && k === 'kneeFlex'
-          ? { ...baseTg, min: 30, max: 40, ideal: 35, label: 'Dynamic Knee Flex (BDC)' }
-          : baseTg;
-      const st = evaluateStatus(val, tg);
-      const statusText =
-        st === 'optimal' ? 'Optimal' : val < tg.min ? 'Too Low / Tight' : 'Too High / Open';
-      const colorVar =
-        st === 'optimal'
-          ? 'var(--vf-success)'
-          : st === 'borderline'
-            ? 'var(--vf-warning)'
-            : 'var(--vf-error)';
-      const toPct = (x) =>
-        Math.max(0, Math.min(100, ((x - tg.scaleMin) / Math.max(1, tg.scaleMax - tg.scaleMin)) * 100));
-
-      return `
-        <div class="vf-angle-bar-row" data-testid="report-bar-${escapeHtml(k)}">
-          <div class="vf-row-between vf-wrap">
-            <strong>${escapeHtml(tg.label)}</strong>
-            <span class="vf-mono vf-tabular">
-              <strong style="color:${colorVar}">${val.toFixed(1).replace(/\.0$/, '')}°</strong>
-              <span class="vf-card-subtitle"> (target ${tg.min}–${tg.max}° · ${statusText})</span>
-            </span>
-          </div>
-          <div class="vf-angle-track">
-            <div class="vf-angle-optimal-band" style="left:${toPct(tg.min)}%;width:${Math.max(2, toPct(tg.max) - toPct(tg.min))}%;"></div>
-            <div class="vf-angle-needle" style="left:${toPct(val)}%;background:${colorVar};"></div>
-          </div>
+  // Phase 5: Fit Confidence Card
+  const confCard = document.getElementById('fit-confidence-card');
+  if (confCard) {
+    const chips = confidence.factors
+      .map(
+        (f) =>
+          `<span class="vf-badge ${f.met ? 'vf-badge--success' : 'vf-badge--muted'}">${f.met ? '✓ ' : ''}${escapeHtml(f.label)}</span>`
+      )
+      .join('');
+    const warnHtml = confidence.lowWarning
+      ? `<div class="vf-pain-adj-card" style="border-left:4px solid var(--color-warning);"><strong>Directional Estimate:</strong> ${escapeHtml(confidence.lowWarning)}</div>`
+      : '';
+    confCard.innerHTML = `
+      <div class="vf-row-between vf-wrap">
+        <div>
+          <strong style="font-size:0.86rem;">Capture Quality &amp; Fit Confidence</strong>
+          <div class="vf-card-subtitle">Scores dynamic capture, steady revolutions, axle auto-level, tape/loupe check &amp; scale.</div>
         </div>
-      `;
-    }).join('');
+        <span class="vf-badge ${confidence.badgeClass} vf-mono">${escapeHtml(confidence.level)} (${confidence.score}/100)</span>
+      </div>
+      <div class="vf-row vf-wrap">${chips}</div>
+      ${warnHtml}
+    `;
+  }
+
+  // Angle Bars (Seated Static/Dynamic) OR MTB Standing Attack Checks
+  const barsWrap = document.getElementById('angle-bars-list');
+  const angleHeading = document.getElementById('angle-check-heading');
+  if (angleHeading) {
+    angleHeading.textContent = isMtbAttack
+      ? 'MTB Standing Attack Position Checks (±2° Deadband)'
+      : 'Biomechanical Angle Check (±2° 2D Deadband)';
+  }
+
+  if (barsWrap) {
+    if (isMtbAttack && attackReport) {
+      barsWrap.innerHTML = attackReport.checks
+        .map((c) => {
+          const bCls =
+            c.status === 'optimal' ? 'vf-badge--success' : c.status === 'borderline' ? 'vf-badge--warning' : 'vf-badge--error';
+          return `
+            <div class="vf-pain-adj-card">
+              <div class="vf-row-between vf-wrap">
+                <strong>${escapeHtml(c.label)}</strong>
+                <span class="vf-badge ${bCls} vf-mono">${escapeHtml(c.valueText)} · ${escapeHtml(c.targetText)}</span>
+              </div>
+              <div class="vf-card-subtitle" style="margin-top:0.25rem;">${escapeHtml(c.detail)}</div>
+            </div>
+          `;
+        })
+        .join('');
+    } else {
+      const targets = getDisciplineTargets(state.bikeType, isDynamic);
+      barsWrap.innerHTML = METRIC_KEYS.map((k) => {
+        const val = metrics[k];
+        const tg = targets[k] || profile.targets[k];
+        const isMaskedKnee = isDynamic && k === 'kneeFlex' && dyn?.maskedHighSaddle;
+        const st = isMaskedKnee ? 'borderline' : evaluateStatus(val, tg);
+        const statusText = isMaskedKnee
+          ? 'Possible High Saddle (Toe-Down >22°)'
+          : st === 'optimal'
+            ? 'Optimal'
+            : val < tg.min
+              ? 'Too Low / Tight'
+              : 'Too High / Open';
+        const colorVar =
+          st === 'optimal'
+            ? 'var(--vf-success)'
+            : st === 'borderline'
+              ? 'var(--vf-warning)'
+              : 'var(--vf-error)';
+        const toPct = (x) =>
+          Math.max(0, Math.min(100, ((x - tg.scaleMin) / Math.max(1, tg.scaleMax - tg.scaleMin)) * 100));
+
+        return `
+          <div class="vf-angle-bar-row" data-testid="report-bar-${escapeHtml(k)}">
+            <div class="vf-row-between vf-wrap">
+              <strong>${escapeHtml(tg.label)}</strong>
+              <span class="vf-mono vf-tabular">
+                <strong style="color:${colorVar}">${Math.round(val)}° ± 2°</strong>
+                <span class="vf-card-subtitle"> (target ${tg.min}–${tg.max}° · ${escapeHtml(statusText)})</span>
+              </span>
+            </div>
+            <div class="vf-angle-track">
+              <div class="vf-angle-optimal-band" style="left:${toPct(tg.min)}%;width:${Math.max(2, toPct(tg.max) - toPct(tg.min))}%;"></div>
+              <div class="vf-angle-needle" style="left:${toPct(val)}%;background:${colorVar};"></div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
   }
 
   // Clinical Static vs Dynamic Note
   const noteEl = document.getElementById('static-dynamic-note');
-  if (noteEl) noteEl.textContent = STATIC_VS_DYNAMIC_NOTE;
+  if (noteEl) {
+    noteEl.textContent = isMtbAttack
+      ? 'MTB Standing Attack Position evaluates descending balance with dropper down and pedals level (3 & 9 o’clock). Switch back to Seated Pedaling in Step 1 for saddle height & pedaling kinematics.'
+      : isDynamic
+        ? `Synthesized across ${dyn.frameCount} frames (${dyn.strokeCount || 1} steady revolutions, trimming first/last 0.5 s): peak leg extension (~140°–200°), TDC peak flexion & min closed hip, foot pitch & ankling delta, and bike-relative hip bounce (mm). ${STATIC_VS_DYNAMIC_NOTE}`
+        : STATIC_VS_DYNAMIC_NOTE;
+  }
+
+  // Hands-off balance prompt (hidden only in standing attack mode)
+  const balPrompt = document.getElementById('balance-test-prompt');
+  if (balPrompt) {
+    balPrompt.classList.toggle('vf-hidden', isMtbAttack);
+  }
 
   // Recommendations with sequential Step 1..N & clickable pain-prevention badges
   const recWrap = document.getElementById('recommendations-list');
@@ -803,22 +1090,22 @@ function renderReport() {
               <span class="vf-badge ${badgeCls}">${statusLabel}</span>
             </div>
             <p class="vf-card-subtitle" style="line-height:1.5;">${escapeHtml(r.detail)}</p>
-            <div class="vf-prevents-row">
-              <strong style="font-size:0.78rem;">Prevents:</strong>
-              ${preventsHtml}
-            </div>
+            ${
+              preventsHtml
+                ? `<div class="vf-prevents-row"><strong style="font-size:0.78rem;">Prevents:</strong>${preventsHtml}</div>`
+                : ''
+            }
           </article>
         `;
       })
       .join('');
   }
 
-  // Dynamic Video Clinical Alerts (v4.0: BDC, TDC, KOPS, True Ankle, Cadence RPM, Hip Bounce)
+  // Dynamic Video Clinical Alerts (v5.0: Peak Ext, TDC Knee/Hip, Masked High Saddle, Ankling Delta, Bike-Relative Bounce mm, Informational KOPS mm)
   const dynAlertsCard = document.getElementById('dynamic-alerts-card');
   const dynAlertsList = document.getElementById('dynamic-alerts-list');
   if (dynAlertsCard && dynAlertsList) {
-    const dyn = state.dynamicClip?.summary;
-    if (dyn) {
+    if (dyn && !isMtbAttack) {
       dynAlertsCard.classList.remove('vf-hidden');
       const alertItems = dyn.alerts.length
         ? dyn.alerts
@@ -831,17 +1118,23 @@ function renderReport() {
           `
             )
             .join('')
-        : '<div class="vf-pain-adj-card"><strong>Smooth Dynamic Pedal Stroke</strong><div class="vf-card-subtitle">BDC knee (30°–40°), 3 o\'clock KOPS, TDC hip clearance, ankle stability, and hip bounce are all within clinical Retül targets.</div></div>';
+        : `<div class="vf-pain-adj-card"><strong>Smooth Dynamic Pedal Stroke</strong><div class="vf-card-subtitle">Peak leg extension, TDC hip clearance, foot pitch, ankling delta (&lt;20°), and bike-relative hip bounce (&lt;${formatMm(10, state.units)}) are all within clinical targets.</div></div>`;
       const rpmBadge = dyn.cadenceRpm ? `<span class="vf-badge vf-badge--muted vf-mono">${dyn.cadenceRpm} RPM</span>` : '';
-      const kopsLabel = dyn.kopsStatus === 'forward' ? 'KOPS Ahead' : dyn.kopsStatus === 'behind' ? 'KOPS Behind' : 'KOPS Neutral';
-      const kopsCls = dyn.kopsStatus === 'neutral' ? 'vf-badge--success' : 'vf-badge--warning';
+      const kopsVal = Number.isFinite(dyn.kopsOffsetMm)
+        ? `${dyn.kopsOffsetMm > 0 ? '+' : ''}${formatMm(dyn.kopsOffsetMm, state.units)} ${dyn.kopsOffsetMm >= 0 ? 'fwd' : 'back'}`
+        : 'N/A';
+      const bounceCls =
+        dyn.hipBounceMm > 18 ? 'vf-badge--error' : dyn.hipBounceMm > 10 ? 'vf-badge--warning' : 'vf-badge--success';
+      const pitchTxt = Number.isFinite(dyn.footPitchDownDeg) ? `${Math.round(dyn.footPitchDownDeg)}°` : 'N/A';
       dynAlertsList.innerHTML = `
         <div class="vf-row vf-wrap">
-          <span class="vf-badge vf-badge--accent vf-mono">BDC Knee: ${dyn.bdcMetrics.kneeFlex.toFixed(0)}° (${dyn.strokeCount || 1} strokes)</span>
-          <span class="vf-badge ${kopsCls} vf-mono">${kopsLabel}</span>
-          <span class="vf-badge vf-badge--muted vf-mono">TDC Hip: ${dyn.tdcMetrics.hip.toFixed(0)}°</span>
-          <span class="vf-badge vf-badge--muted vf-mono">Ankle: ${dyn.ankleRangeDeg.toFixed(0)}°</span>
-          <span class="vf-badge ${dyn.hipBouncePct > 3.2 ? 'vf-badge--warning' : 'vf-badge--success'} vf-mono">Bounce: ${dyn.hipBouncePct.toFixed(1)}%</span>
+          <span class="vf-badge vf-badge--accent vf-mono">Peak Ext: ${Math.round(dyn.bdcMetrics.kneeFlex)}° (${dyn.strokeCount || 1} revs)</span>
+          <span class="vf-badge vf-badge--muted vf-mono">TDC Knee: ${Math.round(dyn.tdcMetrics.kneeFlex)}°</span>
+          <span class="vf-badge vf-badge--muted vf-mono">Min TDC Hip: ${Math.round(dyn.tdcMetrics.hip)}°</span>
+          <span class="vf-badge ${dyn.maskedHighSaddle || dyn.hasHeelDrop ? 'vf-badge--warning' : 'vf-badge--muted'} vf-mono">Foot Pitch: ${pitchTxt}</span>
+          <span class="vf-badge ${dyn.ankleRangeDeg > 20 ? 'vf-badge--warning' : 'vf-badge--muted'} vf-mono">Ankling: ${Math.round(dyn.ankleRangeDeg)}°</span>
+          <span class="vf-badge ${bounceCls} vf-mono">Hip Bounce: ${formatMm(Math.round(dyn.hipBounceMm), state.units)}</span>
+          <span class="vf-badge ${dyn.kopsOutlier ? 'vf-badge--warning' : 'vf-badge--muted'} vf-mono" title="Informational reference only — does not penalize MTB bikes">Knee-to-Spindle (Info): ${escapeHtml(kopsVal)}</span>
           ${rpmBadge}
         </div>
         ${alertItems}
@@ -856,12 +1149,7 @@ function renderReport() {
 }
 
 function downloadFitCardPng() {
-  const metrics = computeMetrics(state.landmarks, state.photoWidth, state.photoHeight, state.facingRight);
-  const profile = BIKE_PROFILES[state.bikeType] || BIKE_PROFILES.road_endurance;
-  const isDynamic = Boolean(state.dynamicClip?.summary);
-  const eff = isDynamic ? { ...metrics, kneeFlex: Math.max(0, metrics.kneeFlex - 5) } : metrics;
-  const scoreObj = computeFitScore(eff, state.bikeType);
-  const recs = generateRecommendations(eff, state.bikeType, state.inseamCm, state.units);
+  const { profile, isDynamic, isMtbAttack, attackReport, metrics, scoreObj, recs, confidence } = getActiveReportContext();
 
   const c = document.createElement('canvas');
   c.width = 960;
@@ -887,7 +1175,8 @@ function downloadFitCardPng() {
   g.fillText('VeloFit Summary Card', 102, 66);
   g.fillStyle = '#98a89f';
   g.font = '600 15px system-ui, sans-serif';
-  g.fillText(`${profile.name} · ${isDynamic ? 'Dynamic Video' : 'Static Photo'} · ${state.units.toUpperCase()}`, 102, 88);
+  const modeLabel = isMtbAttack ? 'MTB Standing Attack' : isDynamic ? 'Dynamic Video' : 'Static Photo';
+  g.fillText(`${profile.name} · ${modeLabel} · Confidence: ${confidence.level} (${confidence.score}/100)`, 102, 88);
 
   // Score circle
   g.beginPath();
@@ -906,13 +1195,15 @@ function downloadFitCardPng() {
   g.textAlign = 'left';
 
   // Angle pills row
-  const pills = [
-    ['Knee BDC', `${metrics.kneeFlex.toFixed(0)}°`],
-    ['Torso', `${metrics.torso.toFixed(0)}°`],
-    ['Shoulder', `${metrics.shoulder.toFixed(0)}°`],
-    ['Elbow', `${metrics.elbow.toFixed(0)}°`],
-    ['Hip BDC', `${metrics.hip.toFixed(0)}°`]
-  ];
+  const pills = isMtbAttack && attackReport
+    ? attackReport.checks.slice(0, 5).map((chk) => [chk.label.split(' ')[0], chk.valueText])
+    : [
+        [isDynamic ? 'Peak Ext' : 'Knee Flex', `${Math.round(metrics.kneeFlex)}°`],
+        ['Torso', `${Math.round(metrics.torso)}°`],
+        ['Shoulder', `${Math.round(metrics.shoulder)}°`],
+        ['Elbow', `${Math.round(metrics.elbow)}°`],
+        ['Hip', `${Math.round(metrics.hip)}°`]
+      ];
   pills.forEach(([lbl, val], idx) => {
     const x = 42 + idx * 178;
     g.fillStyle = '#161f1a';
@@ -924,7 +1215,7 @@ function downloadFitCardPng() {
     g.font = '600 13px system-ui, sans-serif';
     g.fillText(lbl, x + 14, 152);
     g.fillStyle = '#4ade80';
-    g.font = '800 24px ui-monospace, monospace';
+    g.font = '800 22px ui-monospace, monospace';
     g.fillText(val, x + 14, 184);
   });
 
@@ -972,13 +1263,17 @@ function renderDynamicMetricsStrip(clip) {
   const strip = document.getElementById('dynamic-metrics-strip');
   if (!strip || !clip?.summary) return;
   const s = clip.summary;
-  const kopsTxt = s.kopsStatus === 'forward' ? 'Ahead' : s.kopsStatus === 'behind' ? 'Behind' : 'Neutral';
+  const dynTg = getDisciplineTargets(state.bikeType, true);
+  const kopsTxt = Number.isFinite(s.kopsOffsetMm)
+    ? `${s.kopsOffsetMm > 0 ? '+' : ''}${formatMm(s.kopsOffsetMm, state.units)}`
+    : 'N/A';
+  const pitchTxt = Number.isFinite(s.footPitchDownDeg) ? `${Math.round(s.footPitchDownDeg)}°` : 'N/A';
   strip.innerHTML = `
-    <div class="vf-angle-pill"><span class="vf-card-subtitle">BDC Knee</span><strong class="vf-mono">${s.bdcMetrics.kneeFlex.toFixed(0)}°</strong><span class="vf-card-subtitle">30–40°</span></div>
-    <div class="vf-angle-pill"><span class="vf-card-subtitle">TDC Hip</span><strong class="vf-mono">${s.tdcMetrics.hip.toFixed(0)}°</strong><span class="vf-card-subtitle">45–65°</span></div>
-    <div class="vf-angle-pill"><span class="vf-card-subtitle">3h KOPS</span><strong class="vf-mono">${kopsTxt}</strong><span class="vf-card-subtitle">Fore-Aft</span></div>
-    <div class="vf-angle-pill"><span class="vf-card-subtitle">Ankle</span><strong class="vf-mono">${s.ankleRangeDeg.toFixed(0)}°</strong><span class="vf-card-subtitle">&lt;25°</span></div>
-    <div class="vf-angle-pill"><span class="vf-card-subtitle">Bounce</span><strong class="vf-mono">${s.hipBouncePct.toFixed(1)}%</strong><span class="vf-card-subtitle">${s.cadenceRpm ? s.cadenceRpm + ' RPM' : '&lt;3.2%'}</span></div>
+    <div class="vf-angle-pill"><span class="vf-card-subtitle">Peak Ext</span><strong class="vf-mono">${Math.round(s.bdcMetrics.kneeFlex)}°</strong><span class="vf-card-subtitle">${dynTg.kneeFlex.min}–${dynTg.kneeFlex.max}°</span></div>
+    <div class="vf-angle-pill"><span class="vf-card-subtitle">Min TDC Hip</span><strong class="vf-mono">${Math.round(s.tdcMetrics.hip)}°</strong><span class="vf-card-subtitle">≥${dynTg.hipClosedTdc?.min ?? 48}°</span></div>
+    <div class="vf-angle-pill"><span class="vf-card-subtitle">Foot / Ankle</span><strong class="vf-mono">${pitchTxt} / ${Math.round(s.ankleRangeDeg)}°</strong><span class="vf-card-subtitle">&lt;22° / &lt;20°</span></div>
+    <div class="vf-angle-pill"><span class="vf-card-subtitle">Hip Bounce</span><strong class="vf-mono">${formatMm(Math.round(s.hipBounceMm ?? 0), state.units)}</strong><span class="vf-card-subtitle">${s.cadenceRpm ? s.cadenceRpm + ' RPM' : '<' + formatMm(10, state.units)}</span></div>
+    <div class="vf-angle-pill"><span class="vf-card-subtitle">Spindle (Info)</span><strong class="vf-mono">${escapeHtml(kopsTxt)}</strong><span class="vf-card-subtitle">Ref only</span></div>
   `;
 }
 
@@ -1017,9 +1312,9 @@ function renderDynamicView({ lightweight = false } = {}) {
   if (readout) {
     const tag =
       idx === clip.summary?.bdcIndex
-        ? ' · BDC'
+        ? ' · Peak Ext'
         : idx === clip.summary?.tdcIndex
-          ? ' · TDC'
+          ? ' · Peak Flex'
           : idx === clip.summary?.threeOclockIndex
             ? " · 3 o'clock"
             : '';
@@ -1030,10 +1325,16 @@ function renderDynamicView({ lightweight = false } = {}) {
 function activateDynamicClip(clip, bannerText) {
   stopDynamicPlayback();
   state.dynamicClip = clip;
+  state.calibration = null;
+  state.userOverridden = false;
+  state.usedTapeSnap = Boolean(
+    clip.frames?.some((f) => Object.values(f.landmarks || {}).some((l) => l?.tapeLocked))
+  );
+  updateCalibrationUi();
   const bdcIdx = clip.summary?.bdcIndex || 0;
   state.dynamicFrameIdx = bdcIdx;
 
-  // Load the auto-detected BDC keyframe into the main pin editor so user can fine-tune or save to History
+  // Load the auto-detected Peak Extension keyframe into the main pin editor so user can fine-tune or save to History
   const bdcFrame = clip.frames[bdcIdx] || clip.frames[0];
   state.photoImage = bdcFrame.image;
   state.photoWidth = clip.width;
@@ -1048,6 +1349,7 @@ function activateDynamicClip(clip, bannerText) {
     frameCount: clip.frames.length,
     bdcIndex: bdcIdx,
     tdcIndex: clip.summary?.tdcIndex || 0,
+    hipBounceMm: clip.summary?.hipBounceMm || 0,
     hipBouncePct: clip.summary?.hipBouncePct || 0,
     ankleRangeDeg: clip.summary?.ankleRangeDeg || 0
   };
@@ -1082,7 +1384,7 @@ async function handleVideoUpload(file) {
     if (progWrap) progWrap.classList.add('vf-hidden');
     activateDynamicClip(
       clip,
-      `Dynamic ${clip.fps} fps AI analyzed ${clip.frames.length} frames — auto-jumped to BDC (6 o'clock).`
+      `Dynamic ${clip.fps} fps AI analyzed ${clip.frames.length} frames (${clip.summary?.strokeCount || 1} steady revs) — auto-jumped to Peak Extension.`
     );
   } catch (err) {
     if (progWrap) progWrap.classList.add('vf-hidden');
@@ -1113,7 +1415,7 @@ async function handleLiveVideoFrames({ frames, width, height, fps }) {
     if (progWrap) progWrap.classList.add('vf-hidden');
     activateDynamicClip(
       clip,
-      `Solo ${clip.fps} fps recording analyzed (${clip.frames.length} frames) — auto-jumped to BDC (6 o'clock).`
+      `Solo ${clip.fps} fps clip analyzed (${clip.frames.length} frames · ${clip.summary?.strokeCount || 1} steady revs) — auto-jumped to Peak Extension.`
     );
   } catch (err) {
     if (progWrap) progWrap.classList.add('vf-hidden');
@@ -1125,22 +1427,29 @@ function showRearViewReport(report) {
   const modal = document.getElementById('rear-report-modal');
   const body = document.getElementById('rear-report-body');
   if (!modal || !body) return;
+  const u = state.units;
+  const rockBand =
+    report.pelvicDropDeg > 7 ? 'Red (>7°)' : report.pelvicDropDeg >= 4 ? 'Amber (4–7°)' : 'Green (<4°)';
+  const lMm = Number.isFinite(report.leftKneeMm) ? report.leftKneeMm : 0;
+  const rMm = Number.isFinite(report.rightKneeMm) ? report.rightKneeMm : 0;
+  const kneeTag = (mm) => (mm > 18 ? 'Valgus (In)' : mm < -18 ? 'Varus (Out)' : 'Neutral');
+
   body.innerHTML = `
     <div class="vf-live-angles">
       <div class="vf-angle-pill">
-        <span class="vf-card-subtitle">Pelvic Drop</span>
+        <span class="vf-card-subtitle">Pelvic Rock</span>
         <strong class="vf-mono">${report.pelvicDropDeg.toFixed(1)}°</strong>
-        <span class="vf-card-subtitle">Target &lt; 5.5°</span>
+        <span class="vf-card-subtitle">${rockBand}</span>
       </div>
       <div class="vf-angle-pill">
         <span class="vf-card-subtitle">Left Knee</span>
-        <strong class="vf-mono">${report.leftValgusPct > 0 ? '+' : ''}${report.leftValgusPct.toFixed(0)}%</strong>
-        <span class="vf-card-subtitle">${report.leftValgusPct > 14 ? 'Valgus' : report.leftValgusPct < -16 ? 'Varus' : 'Neutral'}</span>
+        <strong class="vf-mono">${lMm > 0 ? '+' : ''}${formatMm(lMm, u)}</strong>
+        <span class="vf-card-subtitle">${kneeTag(lMm)}</span>
       </div>
       <div class="vf-angle-pill">
         <span class="vf-card-subtitle">Right Knee</span>
-        <strong class="vf-mono">${report.rightValgusPct > 0 ? '+' : ''}${report.rightValgusPct.toFixed(0)}%</strong>
-        <span class="vf-card-subtitle">${report.rightValgusPct > 14 ? 'Valgus' : report.rightValgusPct < -16 ? 'Varus' : 'Neutral'}</span>
+        <strong class="vf-mono">${rMm > 0 ? '+' : ''}${formatMm(rMm, u)}</strong>
+        <span class="vf-card-subtitle">${kneeTag(rMm)}</span>
       </div>
     </div>
     ${report.findings
@@ -1153,6 +1462,11 @@ function showRearViewReport(report) {
     `
       )
       .join('')}
+    <div class="vf-pain-adj-card" style="border-left:4px solid var(--color-warning);">
+      <strong>2D Rear-View Limitation</strong>
+      <div class="vf-card-subtitle">${escapeHtml(report.caveat || REAR_VIEW_CAVEAT)}</div>
+    </div>
+    <div class="vf-card-subtitle" style="font-size:0.75rem;">${escapeHtml(REAR_VIEW_MARKERS)}</div>
   `;
   modal.classList.remove('vf-hidden');
   modal.setAttribute('aria-hidden', 'false');
@@ -1218,15 +1532,31 @@ function updateComparePrevButton() {
 }
 
 async function copyReportSummary() {
-  const metrics = computeMetrics(state.landmarks, state.photoWidth, state.photoHeight, state.facingRight);
-  const profile = BIKE_PROFILES[state.bikeType] || BIKE_PROFILES.road_endurance;
-  const scoreObj = computeFitScore(metrics, state.bikeType);
-  const recs = generateRecommendations(metrics, state.bikeType, state.inseamCm, state.units);
+  const { profile, isDynamic, isMtbAttack, dyn, metrics, scoreObj, recs, confidence } = getActiveReportContext();
+
+  const modeSummary = isMtbAttack
+    ? 'MTB Standing Attack Position'
+    : isDynamic
+      ? `Dynamic Video · ${dyn.frameCount} frames / ${dyn.strokeCount || 1} steady revs`
+      : 'Static Photo';
+  const kopsTxt =
+    isDynamic && Number.isFinite(dyn.kopsOffsetMm)
+      ? `${dyn.kopsOffsetMm > 0 ? '+' : ''}${formatMm(dyn.kopsOffsetMm, state.units)}`
+      : 'N/A';
 
   const lines = [
-    `VeloFit Report — ${profile.name} (${state.units === 'metric' ? 'Metric' : 'Imperial'})`,
-    `Fit Score: ${scoreObj.score}/100 (${scoreObj.headline})`,
-    `Angles: Knee Flexion ${metrics.kneeFlex.toFixed(1)}° | Torso ${metrics.torso.toFixed(1)}° | Shoulder ${metrics.shoulder.toFixed(1)}° | Elbow ${metrics.elbow.toFixed(1)}° | Hip ${metrics.hip.toFixed(1)}°`,
+    `VeloFit Report — ${profile.name} (${modeSummary} · ${state.units === 'metric' ? 'Metric' : 'Imperial'})`,
+    `Fit Score: ${scoreObj.score}/100 (${scoreObj.headline}) | Confidence: ${confidence.level} (${confidence.score}/100)`,
+    ...(isMtbAttack
+      ? []
+      : [
+          `Angles (±2°): Knee Flexion ${Math.round(metrics.kneeFlex)}° | Torso ${Math.round(metrics.torso)}° | Shoulder ${Math.round(metrics.shoulder)}° | Elbow ${Math.round(metrics.elbow)}° | Hip ${Math.round(metrics.hip)}°`
+        ]),
+    ...(isDynamic && !isMtbAttack
+      ? [
+          `Dynamics: Min TDC Hip ${Math.round(dyn.tdcMetrics.hip)}° | Knee-to-Spindle (Info) ${kopsTxt} | Hip Bounce ${formatMm(Math.round(dyn.hipBounceMm), state.units)} | Ankling ${Math.round(dyn.ankleRangeDeg)}°${dyn.cadenceRpm ? ` | ${dyn.cadenceRpm} RPM` : ''}`
+        ]
+      : []),
     '',
     'Prioritized Adjustments:'
   ];
@@ -1362,9 +1692,13 @@ async function confirmSaveFit() {
       bikeId = savedBike.id;
     }
 
-    const metrics = computeMetrics(state.landmarks, state.photoWidth, state.photoHeight, state.facingRight);
-    const scoreObj = computeFitScore(metrics, state.bikeType);
-    const recs = generateRecommendations(metrics, state.bikeType, state.inseamCm, 'metric');
+    const {
+      metrics,
+      scoreObj,
+      recs,
+      representativeImage,
+      representativeLandmarks
+    } = getActiveReportContext('metric');
     const painRisks = extractPainRisks(recs);
 
     let compressed = {
@@ -1373,9 +1707,9 @@ async function confirmSaveFit() {
       photoWidth: state.photoWidth,
       photoHeight: state.photoHeight
     };
-    if (state.photoImage) {
+    if (representativeImage) {
       try {
-        compressed = await compressPhotoForStorage(state.photoImage);
+        compressed = await compressPhotoForStorage(representativeImage);
       } catch (_) {}
     }
 
@@ -1397,7 +1731,7 @@ async function confirmSaveFit() {
       photoHeight: compressed.photoHeight || state.photoHeight,
       thumbnailDataUrl: compressed.thumbnailDataUrl,
       compareImageDataUrl: compressed.compareImageDataUrl,
-      landmarks: cloneLandmarks(state.landmarks),
+      landmarks: cloneLandmarks(representativeLandmarks),
       aiMeta: state.aiMeta ? { ...state.aiMeta } : null,
       metrics,
       statuses: scoreObj.statuses,
@@ -1479,6 +1813,7 @@ function renderPainDetail() {
   const p = PAIN_BY_ID[state.selectedPainId] || PAIN_DATABASE[0];
   const adjList = typeof p.adjustments === 'function' ? p.adjustments(state.units) : [];
   const rMtb = typeof p.roadVsMtb === 'function' ? p.roadVsMtb(state.units) : '';
+  const checkBefore = Array.isArray(p.checkBeforeFit) ? p.checkBeforeFit : [];
 
   card.innerHTML = `
     <div class="vf-row-between vf-wrap">
@@ -1489,11 +1824,22 @@ function renderPainDetail() {
       <span class="vf-badge vf-badge--accent">${escapeHtml(p.severity)}</span>
     </div>
 
+    ${
+      checkBefore.length
+        ? `<div class="vf-pain-adj-card" style="border-left:4px solid var(--color-warning);">
+            <strong>Check Before Changing Fit</strong>
+            <ul class="vf-pain-causes" style="margin-top:0.35rem;">
+              ${checkBefore.map((c) => `<li>${escapeHtml(c)}</li>`).join('')}
+            </ul>
+          </div>`
+        : ''
+    }
+
     ${renderPainZoneSvg(p.id)}
 
     <div class="vf-stack-sm">
       <strong style="font-size:0.8rem;text-transform:uppercase;letter-spacing:0.04em;color:var(--vf-muted);">
-        Primary Bike-Fit Causes
+        Multifactorial Bike-Fit Causes
       </strong>
       <ul class="vf-pain-causes">
         ${p.causes.map((c) => `<li>${escapeHtml(c)}</li>`).join('')}
@@ -1525,12 +1871,22 @@ function renderPainDetail() {
 }
 
 // =========================================================================
-// TAB 4: BASELINE CALCULATOR (ALL 6 CARDS)
+// TAB 4: BASELINE CALCULATOR (PHASE 4.2 UPGRADED — ALL 6 CARDS)
 // =========================================================================
 function renderCalculator() {
-  const res = computeBaselineCalculator(state.inseamCm, state.shoulderCm, state.bikeType);
+  const res = computeBaselineCalculator(state.inseamCm, state.shoulderCm, state.bikeType, {
+    heightCm: state.heightCm,
+    crankLengthMm: state.crankLengthMm,
+    pedalType: state.pedalType
+  });
   const u = state.units;
   const profile = BIKE_PROFILES[state.bikeType] || BIKE_PROFILES.road_endurance;
+  const pedalLabel =
+    res.pedalType === 'mtb_flat'
+      ? `MTB Flats (${formatMm(-4, u, { signed: true })})`
+      : res.pedalType === 'mtb_spd'
+        ? `MTB SPD (${formatMm(-2, u, { signed: true })})`
+        : 'Road Clipless';
 
   const setCard = (id, title, value, note) => {
     const el = document.getElementById(id);
@@ -1544,39 +1900,39 @@ function renderCalculator() {
 
   setCard(
     'calc-lemond',
-    'Saddle Height — LeMond (BB to Saddle Top)',
-    formatCm(res.lemondSaddleCm, u),
-    'Inseam × 0.883 starting baseline; fine-tune via photo knee flexion (25°–35°).'
+    'Saddle Height Starting Window (BB to Saddle Top)',
+    formatMmRange(res.saddleWindowMm[0], res.saddleWindowMm[1], u),
+    `0.873–0.883 × inseam adjusted for ${formatCrankMm(res.crankLengthMm, u)} cranks & ${pedalLabel}; fine-tune with dynamic video (32°–40° Road / 34°–43° Trail).`
   );
   setCard(
     'calc-109',
-    'Saddle Height — 109% Method (Pedal BDC to Top)',
+    '109% Method Reference (Pedal BDC to Saddle Top)',
     formatCm(res.method109Cm, u),
-    'Inseam × 1.09 measured along seat tube; accounts for crank length.'
+    `Inseam × 1.09 along seat tube (LeMond base ${formatCm(res.lemondSaddleCm, u)}). Always dial final height from dynamic peak extension.`
   );
   setCard(
     'calc-crank',
-    'Suggested Crank Arm Length',
-    formatCrankMm(res.crankMm, u),
-    'Shorter cranks open top-of-stroke hip angle and reduce front-knee stress.'
+    'Crank Length Check (Informational)',
+    `${formatCrankMm(res.crankRangeMm[0], u)}–${formatCrankMm(res.crankRangeMm[1], u)}`,
+    `~20–21% of inseam (${formatCrankMm(165, u)}–${formatCrankMm(175, u)}). MTB riders often size down ${formatMm(5, u)} for pedal-strike clearance and open TDC hip angle.`
   );
   setCard(
     'calc-bars',
-    'Handlebar Width (Road / MTB XC / MTB Trail)',
-    `Road ${formatMm(res.roadBarMm, u)} · XC ${formatMmRange(res.mtbXcBarRangeMm[0], res.mtbXcBarRangeMm[1], u)} · Trail ${formatMmRange(res.mtbTrailBarRangeMm[0], res.mtbTrailBarRangeMm[1], u)}`,
-    'Road matches shoulder acromion width; MTB adds leverage and control.'
+    'Handlebar Width (Shoulder for Road · Height for MTB)',
+    `Road ${formatMm(res.roadBarMm, u)} · XC ~${formatMm(res.mtbXcBarMm, u)} · Trail ~${formatMm(res.mtbTrailBarMm, u)}`,
+    `Road matches shoulder width (${formatCm(res.shoulderCm, u)}); MTB scales from height (${formatCm(res.heightCm, u)}): XC ${formatMmRange(res.mtbXcBarRangeMm[0], res.mtbXcBarRangeMm[1], u)}, Trail ${formatMmRange(res.mtbTrailBarRangeMm[0], res.mtbTrailBarRangeMm[1], u)}.`
   );
   setCard(
     'calc-stem',
-    `Stem Length & Bar Drop (${profile.name})`,
-    `Stem ${formatMmRange(res.stemRangeMm[0], res.stemRangeMm[1], u)} · Drop ${formatMmRange(res.barDropRangeMm[0], res.barDropRangeMm[1], u)}`,
-    'Adjust stem length only after saddle height & setback are balanced.'
+    `Stem Length & Saddle-to-Bar Drop (${profile.name})`,
+    `Stem ${formatMmRange(res.stemRangeMm[0], res.stemRangeMm[1], u)} · Bar ${formatMmRange(res.barDropRangeMm[0], res.barDropRangeMm[1], u)}`,
+    'Adjust stem length only after saddle height, tilt & Hands-Off Balance are dialed.'
   );
   setCard(
     'calc-frame',
     'Estimated Frame Size',
     `Road ~${formatCm(res.approxFrameCm, u)} · MTB ${res.approxMtbSize}`,
-    'Approximate starting point; always verify frame stack & reach geometry.'
+    'Approximate starting point; always verify frame stack, reach, and standover geometry.'
   );
 }
 
@@ -1590,6 +1946,7 @@ async function boot() {
   state.units = prefs.units === 'imperial' ? 'imperial' : 'metric';
   state.bikeType = BIKE_PROFILES[prefs.bikeType] ? prefs.bikeType : 'road_endurance';
   state.inseamCm = typeof prefs.inseamCm === 'number' && prefs.inseamCm > 40 ? prefs.inseamCm : 82;
+  state.heightCm = Math.round(state.inseamCm / 0.465);
   state.shoulderCm = typeof prefs.shoulderCm === 'number' && prefs.shoulderCm > 20 ? prefs.shoulderCm : 42;
   state.activeBikeId = prefs.activeBikeId || null;
 
@@ -1603,6 +1960,11 @@ async function boot() {
     onLandmarksChange: (_lms, meta) => {
       if (meta && meta.userEdited) {
         state.userOverridden = true;
+        // Write manual pin edit back into the active dynamic video frame & refresh full-clip dynamics
+        if (state.dynamicClip?.frames?.[state.dynamicFrameIdx]) {
+          state.dynamicClip.frames[state.dynamicFrameIdx].landmarks = cloneLandmarks(state.landmarks);
+          recomputeDynamicSummary();
+        }
         if (state.aiState === 'LOADING_MODEL' || state.aiState === 'DETECTING') {
           setAiBanner(
             'USER_OVERRIDDEN',
@@ -1618,6 +1980,95 @@ async function boot() {
       if (btn) btn.disabled = !canUndo;
     }
   });
+
+  // Bind Phase 2.1 Bike-Plane Calibration Controls (Step 2)
+  const wbInput = document.getElementById('cal-wheelbase-input');
+  if (wbInput) {
+    wbInput.addEventListener('input', () => { wbInput.dataset.touched = 'true'; });
+  }
+  const startCal = (mode) => {
+    if (!canvasEditor || !state.photoImage) return;
+    const statusEl = document.getElementById('cal-status-text');
+    if (statusEl) {
+      statusEl.innerHTML =
+        mode === 'crank'
+          ? '<strong style="color:var(--color-accent);">Click 2 points on image:</strong> 1) Bottom Bracket center → 2) Pedal Spindle'
+          : '<strong style="color:var(--color-accent);">Click 2 points on image:</strong> 1) Rear Wheel Axle → 2) Front Wheel Axle';
+    }
+    canvasEditor.startCalibration(mode, ({ p1, p2, mode: m }) => {
+      const refMm =
+        m === 'crank'
+          ? parseFloat(document.getElementById('cal-crank-select')?.value || '172.5') || 172.5
+          : parseFloat(document.getElementById('cal-wheelbase-input')?.value || '1005') || 1005;
+      const cal = computeBikeCalibration({
+        p1,
+        p2,
+        mode: m,
+        referenceMm: refMm,
+        photoWidth: state.photoWidth,
+        photoHeight: state.photoHeight
+      });
+      if (!cal) {
+        showToast('Points were too close together — click both axles clearly.', 'warning');
+        updateCalibrationUi();
+        return;
+      }
+      state.calibration = cal;
+      canvasEditor.setCalibration(cal);
+      updateCalibrationUi();
+      recomputeDynamicSummary();
+      renderLiveAngles();
+      if (state.step === 3) renderReport();
+      showToast(
+        cal.hasAutoLevel
+          ? `Auto-leveled (${cal.tiltDeg > 0 ? '+' : ''}${cal.tiltDeg.toFixed(1)}°) & calibrated (${cal.mmPerPx.toFixed(2)} mm/px)`
+          : `Crank scale calibrated (${cal.mmPerPx.toFixed(2)} mm/px)`,
+        'success'
+      );
+    });
+  };
+  document.getElementById('cal-axles-btn')?.addEventListener('click', () => startCal('axles'));
+  document.getElementById('cal-crank-btn')?.addEventListener('click', () => startCal('crank'));
+  document.getElementById('cal-clear-btn')?.addEventListener('click', () => {
+    state.calibration = null;
+    canvasEditor?.cancelCalibration();
+    canvasEditor?.setCalibration(null);
+    updateCalibrationUi();
+    recomputeDynamicSummary();
+    renderLiveAngles();
+    if (state.step === 3) renderReport();
+  });
+
+  // Bind Phase 3.2 MTB Seated vs Standing Attack Position Toggle (Step 1)
+  document.getElementById('mtb-posture-seated')?.addEventListener('click', () => {
+    state.mtbPosture = 'seated';
+    updateMtbContextUi();
+    if (state.step === 3) renderReport();
+  });
+  document.getElementById('mtb-posture-attack')?.addEventListener('click', () => {
+    state.mtbPosture = 'attack';
+    updateMtbContextUi();
+    // Standing Attack Position is a static photo check — switch capture card to Static Photo
+    document.getElementById('mode-tab-photo')?.click();
+    if (state.step === 3) renderReport();
+  });
+
+  // Bind Phase 4.2 Upgraded Calculator Inputs (Height, Crank, Pedal Type)
+  document.getElementById('calc-height-input')?.addEventListener('input', (e) => handleHeightInput(e.target.value));
+  document.getElementById('calc-crank-select')?.addEventListener('change', (e) => {
+    const v = parseFloat(e.target.value);
+    if (Number.isFinite(v)) {
+      state.crankLengthMm = v;
+      renderCalculator();
+    }
+  });
+  document.getElementById('calc-pedal-select')?.addEventListener('change', (e) => {
+    state.pedalType = e.target.value || 'road_clipless';
+    renderCalculator();
+  });
+
+  updateMtbContextUi();
+  updateCalibrationUi();
 
   // Keyboard arrow micro-nudge on canvas
   canvasEl.addEventListener('keydown', (e) => {

@@ -1,11 +1,17 @@
 /**
- * VeloFit v2.0 — Pure Biomechanical Analysis, Scoring, Recommendations,
- * Before/After Comparison, and Baseline Calculator Engine
+ * VeloFit v5.0 — Pure Biomechanical Analysis, Bike-Plane Calibration,
+ * Scoring, Coupled Staged Recommendations, MTB Attack Position,
+ * Confidence Scoring, Before/After Comparison, and Baseline Calculator Engine
  *
  * Pure ES module with zero DOM dependencies and zero input mutation.
  */
 
-import { BIKE_PROFILES, PAIN_DATABASE } from './kb.js';
+import {
+  BIKE_PROFILES,
+  MTB_ATTACK_TARGETS,
+  PAIN_DATABASE,
+  getDisciplineTargets
+} from './kb.js?v=24';
 import { formatMm, formatMmRange } from './units.js';
 
 export const METRIC_KEYS = ['kneeFlex', 'torso', 'shoulder', 'elbow', 'hip'];
@@ -38,6 +44,11 @@ function round1(n) {
   return r === 0 ? 0 : r;
 }
 
+function roundInt(n) {
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n);
+}
+
 function segLen(p1, p2) {
   if (!p1 || !p2) return 0;
   return Math.hypot(p1.x - p2.x, p1.y - p2.y);
@@ -51,8 +62,75 @@ function distToTarget(val, target) {
 }
 
 /**
+ * Rotate a pixel-space point by -tiltRad around the origin to level sloped floors/trainers.
+ */
+export function rotatePixelPoint(pt, tiltRad = 0) {
+  if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return null;
+  if (!Number.isFinite(tiltRad) || Math.abs(tiltRad) < 1e-6) return { x: pt.x, y: pt.y };
+  const c = Math.cos(-tiltRad);
+  const s = Math.sin(-tiltRad);
+  return {
+    x: pt.x * c - pt.y * s,
+    y: pt.x * s + pt.y * c
+  };
+}
+
+/**
+ * Compute bike-plane scale (mm/px) & auto-level floor tilt from 2 clicked normalized points:
+ * - mode === 'axles': Rear Axle -> Front Axle (measures BOTH scale and floorTiltAngle!)
+ * - mode === 'crank': Bottom Bracket -> Pedal Spindle (measures scale from crankLengthMm)
+ */
+export function computeBikeCalibration({
+  p1,
+  p2,
+  mode = 'axles',
+  referenceMm = 1005,
+  photoWidth = 960,
+  photoHeight = 640
+} = {}) {
+  if (
+    !p1 || !p2 ||
+    !Number.isFinite(p1.x) || !Number.isFinite(p1.y) ||
+    !Number.isFinite(p2.x) || !Number.isFinite(p2.y) ||
+    !Number.isFinite(referenceMm) || referenceMm <= 0
+  ) {
+    return null;
+  }
+  const w = Number.isFinite(photoWidth) && photoWidth > 0 ? photoWidth : 960;
+  const h = Number.isFinite(photoHeight) && photoHeight > 0 ? photoHeight : 640;
+
+  const x1 = p1.x * w;
+  const y1 = p1.y * h;
+  const x2 = p2.x * w;
+  const y2 = p2.y * h;
+  const distPx = Math.hypot(x2 - x1, y2 - y1);
+  if (distPx < 10) return null;
+
+  const mmPerPx = referenceMm / distPx;
+  let tiltRad = 0;
+  if (mode === 'axles') {
+    // Always orient vector left-to-right so tiltDeg is small (-15..+15 deg) regardless of click order
+    const dx = x2 >= x1 ? x2 - x1 : x1 - x2;
+    const dy = x2 >= x1 ? y2 - y1 : y1 - y2;
+    tiltRad = Math.atan2(dy, dx);
+  }
+  const tiltDeg = round1(tiltRad * (180 / Math.PI));
+
+  return {
+    mode,
+    p1: { x: p1.x, y: p1.y },
+    p2: { x: p2.x, y: p2.y },
+    referenceMm: round1(referenceMm),
+    distPx: round1(distPx),
+    mmPerPx: Math.round(mmPerPx * 1000) / 1000,
+    tiltRad,
+    tiltDeg,
+    hasAutoLevel: mode === 'axles'
+  };
+}
+
+/**
  * Compute interior angle in degrees [0, 180] at vertex b between rays b->a and b->c.
- * Optional scaleX/scaleY allow direct normalized-to-pixel-space scaling.
  */
 export function angleBetween(a, b, c, scaleX = 1, scaleY = 1) {
   if (
@@ -80,8 +158,7 @@ export function angleBetween(a, b, c, scaleX = 1, scaleY = 1) {
 }
 
 /**
- * Auto-detect whether the rider is facing right (true) or left (false)
- * from horizontal displacement of forward landmarks relative to hip.x.
+ * Auto-detect whether the rider is facing right (true) or left (false).
  */
 export function autoDetectFacing(landmarks) {
   if (!landmarks || !landmarks.hip || !Number.isFinite(landmarks.hip.x)) return true;
@@ -96,7 +173,6 @@ export function autoDetectFacing(landmarks) {
 
 /**
  * Return a new landmarks object with x mirrored (1 - x) for every landmark.
- * Does not mutate the input.
  */
 export function mirrorLandmarks(landmarks) {
   if (!landmarks || typeof landmarks !== 'object') return {};
@@ -110,17 +186,18 @@ export function mirrorLandmarks(landmarks) {
 }
 
 /**
- * Compute all 5 sagittal-plane biomechanical angles in true pixel space
- * so non-square aspect ratios never distort angles.
+ * Compute all 5 sagittal-plane biomechanical angles in true pixel space,
+ * optionally auto-leveled by `-calibration.tiltRad` to correct sloped floors/trainers.
  */
-export function computeMetrics(landmarks, photoWidth = 1, photoHeight = 1, facingRight) {
+export function computeMetrics(landmarks, photoWidth = 1, photoHeight = 1, facingRight, calibration = null) {
   const w = Number.isFinite(photoWidth) && photoWidth > 0 ? photoWidth : 1;
   const h = Number.isFinite(photoHeight) && photoHeight > 0 ? photoHeight : 1;
   const isFacingRight = typeof facingRight === 'boolean' ? facingRight : autoDetectFacing(landmarks);
+  const tiltRad = calibration?.hasAutoLevel && Number.isFinite(calibration.tiltRad) ? calibration.tiltRad : 0;
 
   const scalePoint = (pt) => {
     if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return null;
-    return { x: pt.x * w, y: pt.y * h };
+    return rotatePixelPoint({ x: pt.x * w, y: pt.y * h }, tiltRad);
   };
 
   const P = {
@@ -132,13 +209,13 @@ export function computeMetrics(landmarks, photoWidth = 1, photoHeight = 1, facin
     ankle:    scalePoint(landmarks?.ankle)
   };
 
-  // 1. Static knee flexion at BDC (0° = straight leg)
+  // 1. Knee flexion from straight leg (0° = fully locked straight)
   let kneeFlex = 0;
   if (segLen(P.hip, P.knee) >= 1e-6 && segLen(P.knee, P.ankle) >= 1e-6) {
     kneeFlex = Math.max(0, 180 - angleBetween(P.hip, P.knee, P.ankle));
   }
 
-  // 2. Torso inclination above horizontal [0°, 90°]
+  // 2. Torso inclination above true leveled horizontal [0°, 90°]
   let torso = 0;
   if (P.shoulder && P.hip) {
     const dxTorso = (P.shoulder.x - P.hip.x) * (isFacingRight ? 1 : -1);
@@ -148,7 +225,7 @@ export function computeMetrics(landmarks, photoWidth = 1, photoHeight = 1, facin
     }
   }
 
-  // 3. Shoulder (glenohumeral) angle: hip -> shoulder -> elbow
+  // 3. Shoulder-to-torso angle: hip -> shoulder -> elbow
   const shoulder = angleBetween(P.hip, P.shoulder, P.elbow);
 
   // 4. Elbow flexion (0° = locked straight arm)
@@ -157,7 +234,7 @@ export function computeMetrics(landmarks, photoWidth = 1, photoHeight = 1, facin
     elbow = Math.max(0, 180 - angleBetween(P.shoulder, P.elbow, P.wrist));
   }
 
-  // 5. Hip openness at BDC: shoulder -> hip -> knee
+  // 5. Hip angle: shoulder -> hip -> knee
   const hip = angleBetween(P.shoulder, P.hip, P.knee);
 
   return {
@@ -170,9 +247,9 @@ export function computeMetrics(landmarks, photoWidth = 1, photoHeight = 1, facin
 }
 
 /**
- * Evaluate a single metric against its target band.
+ * Evaluate a single metric against its target band with a ±2° amber deadband (≤5° borderline).
  * - [min, max] -> 'optimal'
- * - within <= 5° outside -> 'borderline'
+ * - within <= 5° outside (including the ±2° deadband) -> 'borderline'
  * - > 5° outside -> 'adjust'
  */
 export function evaluateStatus(value, target) {
@@ -183,22 +260,54 @@ export function evaluateStatus(value, target) {
 }
 
 /**
- * Compute continuous 0-100 Fit Score (no artificial floor) with unified thresholds:
- * - >= 85 -> 'dialed' / 'success'
- * - 68..84 -> 'good' / 'warning'
- * - < 68 -> 'needs_work' / 'error'
+ * Format staged micro-dosing adjustment string so riders never jump >5 mm in one go.
  */
-export function computeFitScore(metrics, bikeType = 'road_endurance') {
+function formatStagedTarget(adjMm, directionWord, units) {
+  if (!Number.isFinite(adjMm) || adjMm <= 5) {
+    return `${directionWord} ${formatMm(adjMm, units)}`;
+  }
+  const stage1 = formatMm(5, units);
+  const total = formatMm(adjMm, units);
+  return `${directionWord} ${total} total → Stage 1: ${stage1} (ride 2–3 sessions, then re-film)`;
+}
+
+/**
+ * Compute continuous 0-100 Fit Score using distinct Static vs. Dynamic discipline targets.
+ * - KOPS is demoted to informational reference and NEVER penalizes MTB bikes.
+ * - Factors dynamic masked high saddle, bike-relative hip bounce (mm), TDC hip closure, and ankling delta.
+ */
+export function computeFitScore(metrics, bikeType = 'road_endurance', options = {}) {
   const profile = BIKE_PROFILES[bikeType] || BIKE_PROFILES.road_endurance;
+  const dyn = options?.dynamicSummary || null;
+  const isDynamic = Boolean(dyn || options?.isDynamic);
+  const targets = getDisciplineTargets(bikeType, isDynamic);
   let penalty = 0;
   const statuses = {};
 
   for (const k of METRIC_KEYS) {
     const val = Number.isFinite(metrics?.[k]) ? metrics[k] : 0;
-    const tg = profile.targets[k];
+    const tg = targets[k] || profile.targets[k];
     statuses[k] = evaluateStatus(val, tg);
     if (val < tg.min) penalty += (tg.min - val) * METRIC_WEIGHTS[k];
     else if (val > tg.max) penalty += (val - tg.max) * METRIC_WEIGHTS[k];
+  }
+
+  // Factor full-clip dynamic signals (NEVER penalizing KOPS on MTB!)
+  if (dyn) {
+    if (dyn.maskedHighSaddle) {
+      statuses.kneeFlex = 'borderline';
+      penalty += 6;
+    }
+    if (Number.isFinite(dyn.hipBounceMm) && dyn.hipBounceMm > 10) {
+      penalty += Math.min(14, (dyn.hipBounceMm - 10) * 0.9);
+    }
+    const minTdcHip = targets.hipClosedTdc?.min ?? 48;
+    if (Number.isFinite(dyn.tdcMetrics?.hip) && dyn.tdcMetrics.hip < minTdcHip) {
+      penalty += Math.min(8, (minTdcHip - dyn.tdcMetrics.hip) * 1.2);
+    }
+    if (Number.isFinite(dyn.ankleRangeDeg) && dyn.ankleRangeDeg > 20) {
+      penalty += Math.min(6, (dyn.ankleRangeDeg - 20) * 0.6);
+    }
   }
 
   const score = Math.max(0, Math.min(100, Math.round(100 - penalty)));
@@ -223,6 +332,71 @@ export function computeFitScore(metrics, bikeType = 'road_endurance') {
   return { score, tier, headline, colorToken, statuses };
 }
 
+/**
+ * Phase 5: Compute Fit Confidence Score (0–100 -> High / Medium / Low)
+ * 1. Dynamic video (+40) vs Static photo (+15)
+ * 2. >= 4 complete steady pedal revolutions (+20)
+ * 3. Bike axle auto-level applied & tilt < 3° (+15)
+ * 4. High-contrast tape snap or manual loupe adjustment used (+15)
+ * 5. Bike-plane scale calibrated (+10)
+ */
+export function computeFitConfidence({
+  isDynamic = false,
+  strokeCount = 0,
+  calibration = null,
+  usedTapeSnap = false,
+  userAdjusted = false
+} = {}) {
+  let score = 0;
+  const factors = [];
+
+  if (isDynamic) {
+    score += 40;
+    factors.push({ label: 'Dynamic video capture', pts: 40, met: true });
+  } else {
+    score += 15;
+    factors.push({ label: 'Static photo (video adds +25)', pts: 15, met: false });
+  }
+
+  if (isDynamic && strokeCount >= 4) {
+    score += 20;
+    factors.push({ label: `${strokeCount} steady revolutions (≥4)`, pts: 20, met: true });
+  } else if (isDynamic) {
+    factors.push({ label: `${strokeCount || 1} revolution(s) (film ≥4 for +20)`, pts: 0, met: false });
+  }
+
+  const leveled = Boolean(calibration?.hasAutoLevel && Math.abs(calibration.tiltDeg ?? 99) < 3.0);
+  if (leveled) {
+    score += 15;
+    factors.push({ label: `Axle auto-level (${calibration.tiltDeg.toFixed(1)}° < 3°)`, pts: 15, met: true });
+  } else {
+    factors.push({ label: 'Axle auto-level not applied (+15)', pts: 0, met: false });
+  }
+
+  if (usedTapeSnap || userAdjusted) {
+    score += 15;
+    factors.push({ label: usedTapeSnap ? 'Tape snap locked' : 'Manual loupe check', pts: 15, met: true });
+  } else {
+    factors.push({ label: 'Tape markers or loupe check (+15)', pts: 0, met: false });
+  }
+
+  if (calibration?.mmPerPx > 0) {
+    score += 10;
+    factors.push({ label: 'Bike-plane scale calibrated', pts: 10, met: true });
+  } else {
+    factors.push({ label: 'Bike-plane scale not calibrated (+10)', pts: 0, met: false });
+  }
+
+  const level = score >= 75 ? 'High' : score >= 45 ? 'Medium' : 'Low';
+  const badgeClass = level === 'High' ? 'vf-badge--success' : level === 'Medium' ? 'vf-badge--warning' : 'vf-badge--error';
+  const lowWarning =
+    level === 'Low'
+      ? 'Rough directional estimate — re-film with 1× lens, tape markers, and axle calibration before making >5 mm changes.'
+      : null;
+
+  return { score, level, badgeClass, factors, lowWarning };
+}
+
 function makeRec({ priority, area, code, status, headline, detail, adjMm, metricSummary, preventsIds }) {
   const validIds = (preventsIds || []).filter((id) => VALID_PAIN_IDS.has(id));
   const rec = {
@@ -244,79 +418,162 @@ function makeRec({ priority, area, code, status, headline, detail, adjMm, metric
 }
 
 /**
- * Generate ground-up prioritized adjustment recommendations with sequential stepNumber 1..N.
+ * Generate ground-up prioritized workshop adjustments with:
+ * - Distinct Static vs. Dynamic discipline target tables
+ * - Staged micro-dosing (>5 mm split into Stage 1: 5 mm)
+ * - Geometric Fore-Aft <-> Height Coupling math (~3 mm per 10 mm)
+ * - Masked High Saddle (knee green + toe-down > 22°), Ankling Delta (> 20°), Heel Drop (< 0°)
+ * - KOPS demoted to informational reference (never triggers MTB pain risk)
+ * - Dropper post collar clearance reminder when lowering saddle on a dropper-equipped MTB
  */
-export function generateRecommendations(metrics, bikeType = 'road_endurance', inseamCm = 82, units = 'metric') {
+export function generateRecommendations(
+  metrics,
+  bikeType = 'road_endurance',
+  inseamCm = 82,
+  units = 'metric',
+  dynamicSummary = null,
+  options = {}
+) {
   const profile = BIKE_PROFILES[bikeType] || BIKE_PROFILES.road_endurance;
-  const t = profile.targets;
+  const isDynamic = Boolean(dynamicSummary);
+  const t = getDisciplineTargets(bikeType, isDynamic);
   const safeInseam = Number.isFinite(inseamCm) && inseamCm >= 55 && inseamCm <= 115 ? inseamCm : 82;
   const safeUnits = units === 'imperial' ? 'imperial' : 'metric';
   const mmPerDeg = 2.0 * (safeInseam / 82);
+  const seatTubeDeg = profile.defaultSeatTubeDeg || 73.5;
+  const cosSeatTube = Math.cos((seatTubeDeg * Math.PI) / 180);
+  const isMtb = profile.category === 'mtb';
+  const hasDropper = Boolean(options?.bikeMeta?.dropperPost);
+
+  const strokeCount = dynamicSummary?.strokeCount || 1;
+  const frameCount = dynamicSummary?.frameCount || 1;
+  const kneeTarget = t.kneeFlex;
+  const minTdcHip = t.hipClosedTdc?.min ?? 48;
 
   const m = {
-    kneeFlex: Number.isFinite(metrics?.kneeFlex) ? metrics.kneeFlex : t.kneeFlex.ideal,
+    kneeFlex: Number.isFinite(metrics?.kneeFlex) ? metrics.kneeFlex : kneeTarget.ideal,
     torso:    Number.isFinite(metrics?.torso)    ? metrics.torso    : t.torso.ideal,
     shoulder: Number.isFinite(metrics?.shoulder) ? metrics.shoulder : t.shoulder.ideal,
     elbow:    Number.isFinite(metrics?.elbow)    ? metrics.elbow    : t.elbow.ideal,
     hip:      Number.isFinite(metrics?.hip)      ? metrics.hip      : t.hip.ideal
   };
 
+  const hipBounceMm = dynamicSummary?.hipBounceMm ?? 0;
+  const hasHipBounce = isDynamic && hipBounceMm > 10;
+  const maskedHighSaddle = Boolean(isDynamic && dynamicSummary?.maskedHighSaddle);
+  const footPitchDownDeg = dynamicSummary?.footPitchDownDeg ?? null;
+  const hasHeelDrop = isDynamic && Number.isFinite(footPitchDownDeg) && footPitchDownDeg < 0;
+  const tdcHip = dynamicSummary?.tdcMetrics?.hip ?? null;
+  const hasTightTdcHip = isDynamic && Number.isFinite(tdcHip) && tdcHip < minTdcHip;
+  const ankleRangeDeg = dynamicSummary?.ankleRangeDeg ?? 0;
+  const hasExcessAnkling = isDynamic && ankleRangeDeg > 20;
+  const cadenceRpm = dynamicSummary?.cadenceRpm ?? null;
+  const hasLowCadence = isDynamic && Number.isFinite(cadenceRpm) && cadenceRpm < 70;
+  const kopsOffsetMm = dynamicSummary?.kopsOffsetMm ?? null;
+  const kopsExtreme = Boolean(isDynamic && dynamicSummary?.kopsOutlier);
+
+  const kneePrefix = isDynamic
+    ? `Dynamic peak leg extension averaged ${roundInt(m.kneeFlex)}° ± 2° across ${strokeCount} steady ${strokeCount === 1 ? 'revolution' : 'revolutions'}`
+    : `Static 6 o'clock knee flexion is ${roundInt(m.kneeFlex)}° ± 2°`;
+
+  const dropperNote = hasDropper
+    ? ' Dropper post check: verify dropper collar clearance and minimum frame insertion before clamping lower.'
+    : '';
+
+  const couplingNote = (shiftMm, dir) => {
+    const coupledMm = Math.max(1, Math.round(shiftMm * cosSeatTube));
+    const effect = dir === 'back' ? 'raises' : 'lowers';
+    const counter = dir === 'back' ? 'lower' : 'raise';
+    return ` Coupled height math: sliding ${formatMm(shiftMm, safeUnits)} ${dir} effectively ${effect} saddle height by ~${formatMm(coupledMm, safeUnits)} (${seatTubeDeg}° seat tube) — ${counter} post ~${formatMm(coupledMm, safeUnits)} to keep knee extension unchanged.`;
+  };
+
   const recs = [];
 
-  // 1. Saddle Height (kneeFlex)
-  const kneeStatus = evaluateStatus(m.kneeFlex, t.kneeFlex);
-  if (m.kneeFlex > t.kneeFlex.max) {
-    const adjMm = Math.min(35, Math.max(4, Math.round((m.kneeFlex - t.kneeFlex.ideal) * mmPerDeg)));
+  // 1. Saddle Height (Peak Extension Knee Flex + Masked High Saddle + Bike-Relative Hip Bounce mm)
+  const kneeStatus = evaluateStatus(m.kneeFlex, kneeTarget);
+  if (m.kneeFlex > kneeTarget.max) {
+    const adjMm = Math.min(35, Math.max(4, Math.round((m.kneeFlex - kneeTarget.ideal) * mmPerDeg)));
+    const heelNote = hasHeelDrop ? ` Heel drop (${roundInt(footPitchDownDeg)}°) also points to a low saddle or tight calves.` : '';
     recs.push(makeRec({
       priority: 1,
       area: 'Saddle Height',
       code: 'raise_saddle',
       status: kneeStatus,
-      headline: `Raise saddle by ${formatMm(adjMm, safeUnits)}`,
-      detail: `Static knee flexion is ${m.kneeFlex.toFixed(0)}° (target ${t.kneeFlex.min}°–${t.kneeFlex.max}°). A low saddle increases patellar compression; raise in ${formatMmRange(3, 5, safeUnits)} increments and test over 2–3 rides.`,
+      headline: formatStagedTarget(adjMm, 'Raise saddle by', safeUnits),
+      detail: `${kneePrefix} (target ${kneeTarget.min}°–${kneeTarget.max}°).${heelNote} A low saddle increases patellar compression; never jump more than ${formatMm(5, safeUnits)} per stage.`,
       adjMm,
-      metricSummary: `Knee ${m.kneeFlex.toFixed(0)}° → ${t.kneeFlex.ideal}°`,
+      metricSummary: `Knee ${roundInt(m.kneeFlex)}° → ${kneeTarget.ideal}°`,
       preventsIds: ['knee_front']
     }));
-  } else if (m.kneeFlex < t.kneeFlex.min) {
-    const adjMm = Math.min(35, Math.max(4, Math.round((t.kneeFlex.ideal - m.kneeFlex) * mmPerDeg)));
+  } else if (m.kneeFlex < kneeTarget.min) {
+    const adjMm = Math.min(35, Math.max(4, Math.round((kneeTarget.ideal - m.kneeFlex) * mmPerDeg)));
+    const bounceNote = hasHipBounce ? ` Full-clip hip bounce is ${formatMm(Math.round(hipBounceMm), safeUnits)} (> ${formatMm(10, safeUnits)}), confirming the saddle is too high.` : '';
     recs.push(makeRec({
       priority: 1,
       area: 'Saddle Height',
       code: 'lower_saddle',
       status: kneeStatus,
-      headline: `Lower saddle by ${formatMm(adjMm, safeUnits)}`,
-      detail: `Static knee flexion is ${m.kneeFlex.toFixed(0)}° (target ${t.kneeFlex.min}°–${t.kneeFlex.max}°). Over-extending the leg strains hamstrings/IT band and causes pelvic rocking; lower in ${formatMmRange(3, 5, safeUnits)} steps.`,
+      headline: formatStagedTarget(adjMm, 'Lower saddle by', safeUnits),
+      detail: `${kneePrefix} (target ${kneeTarget.min}°–${kneeTarget.max}°).${bounceNote} Over-extending strains hamstrings/IT band and causes pelvic rocking.${dropperNote}`,
       adjMm,
-      metricSummary: `Knee ${m.kneeFlex.toFixed(0)}° → ${t.kneeFlex.ideal}°`,
+      metricSummary: `Knee ${roundInt(m.kneeFlex)}° → ${kneeTarget.ideal}°`,
       preventsIds: ['knee_back', 'knee_outside', 'saddle_area', 'low_back']
     }));
+  } else if (maskedHighSaddle) {
+    recs.push(makeRec({
+      priority: 1,
+      area: 'Saddle Height (Toe-Down Compensation)',
+      code: 'masked_high_saddle',
+      status: 'borderline',
+      headline: `Possible High Saddle — test lowering ${formatMmRange(3, 5, safeUnits)}`,
+      detail: `${kneePrefix} looks green, but foot pitch drops to ${roundInt(footPitchDownDeg)}° toe-down (> 22°) at peak extension. Pointing toes masks an over-high saddle and overloads calves/Achilles.${dropperNote}`,
+      adjMm: 4,
+      metricSummary: `Foot Pitch ${roundInt(footPitchDownDeg)}° (>22°)`,
+      preventsIds: ['foot_achilles', 'knee_back', 'saddle_area']
+    }));
+  } else if (hasHipBounce) {
+    const adjMm = hipBounceMm > 18 ? 6 : 4;
+    recs.push(makeRec({
+      priority: 1,
+      area: 'Saddle Height (Hip Stability)',
+      code: 'lower_saddle_hip_bounce',
+      status: hipBounceMm > 18 ? 'adjust' : 'borderline',
+      headline: formatStagedTarget(adjMm, 'Lower saddle by', safeUnits),
+      detail: `${kneePrefix} is in range, but bike-relative hip bounce measured ${formatMm(Math.round(hipBounceMm), safeUnits)} (target < ${formatMm(10, safeUnits)}). Lowering slightly calms pelvic rocking and saddle sores.${dropperNote}`,
+      adjMm,
+      metricSummary: `Bounce ${formatMm(Math.round(hipBounceMm), safeUnits)}`,
+      preventsIds: ['saddle_area', 'low_back', 'knee_back']
+    }));
   } else {
+    const heelInfo = hasHeelDrop
+      ? ` Note: mild heel drop (${roundInt(footPitchDownDeg)}°) detected—check calf flexibility or cleat fore-aft.`
+      : '';
     recs.push(makeRec({
       priority: 1,
       area: 'Saddle Height',
       code: 'saddle_height_optimal',
       status: 'optimal',
       headline: 'Keep current saddle height',
-      detail: `Static knee flexion (${m.kneeFlex.toFixed(0)}°) is right inside the ${t.kneeFlex.min}°–${t.kneeFlex.max}° target band for ${profile.name}.`,
-      metricSummary: `Knee ${m.kneeFlex.toFixed(0)}° (Optimal)`,
+      detail: `${kneePrefix} — cleanly inside the ${kneeTarget.min}°–${kneeTarget.max}° band for ${profile.name}${isDynamic ? ` with steady hips (${formatMm(Math.round(hipBounceMm), safeUnits)} bounce)` : ''}.${heelInfo}`,
+      metricSummary: `Knee ${roundInt(m.kneeFlex)}° (Optimal)`,
       preventsIds: []
     }));
   }
 
-  // 2. Saddle Fore-Aft & Hip Openness (hip)
+  // 2. Saddle Fore-Aft, Hip Openness & Top-of-Stroke Clearance (with Coupled Height Math)
   const hipStatus = evaluateStatus(m.hip, t.hip);
   if (m.hip < t.hip.min) {
     const adjMm = Math.min(15, Math.max(4, Math.round((t.hip.ideal - m.hip) * 0.8)));
+    const tdcNote = hasTightTdcHip ? ` Top-of-stroke hip angle also closes to ${roundInt(tdcHip)}° (< ${minTdcHip}°).` : '';
     recs.push(makeRec({
       priority: 2,
       area: 'Saddle Fore-Aft & Hip Openness',
       code: 'open_hip_angle',
       status: hipStatus,
-      headline: `Open hip angle: check saddle fore-aft (${formatMm(adjMm, safeUnits)}) & bar stack`,
-      detail: `Hip openness at BDC is tight (${m.hip.toFixed(0)}° vs ${t.hip.min}°–${t.hip.max}°). Slide the saddle slightly forward (${formatMmRange(4, 8, safeUnits)}), raise front stack, or consider shorter cranks (${formatMmRange(2.5, 5, safeUnits)}) to relieve hip-flexor impingement—then re-verify saddle height.`,
+      headline: formatStagedTarget(adjMm, 'Slide saddle forward by', safeUnits) + ' (or raise stack)',
+      detail: `Hip openness is tight (${roundInt(m.hip)}° ± 2° vs ${t.hip.min}°–${t.hip.max}°).${tdcNote}${couplingNote(Math.min(adjMm, 5), 'forward')}`,
       adjMm,
-      metricSummary: `Hip ${m.hip.toFixed(0)}° → ${t.hip.ideal}°`,
+      metricSummary: `Hip ${roundInt(m.hip)}° → ${t.hip.ideal}°`,
       preventsIds: ['knee_front', 'low_back']
     }));
   } else if (m.hip > t.hip.max) {
@@ -326,41 +583,69 @@ export function generateRecommendations(metrics, bikeType = 'road_endurance', in
       area: 'Saddle Fore-Aft & Hip Openness',
       code: 'close_hip_angle',
       status: hipStatus,
-      headline: `Shift saddle rearward by ${formatMm(adjMm, safeUnits)} & balance weight`,
-      detail: `Hip openness at BDC is overly open (${m.hip.toFixed(0)}° vs ${t.hip.min}°–${t.hip.max}°). Shifting the saddle rearward ${formatMmRange(5, 10, safeUnits)} moves your center of mass onto your sit bones (unloading hands) and restores posterior-chain leverage.`,
+      headline: formatStagedTarget(adjMm, 'Shift saddle rearward by', safeUnits),
+      detail: `Hip openness is overly open (${roundInt(m.hip)}° ± 2° vs ${t.hip.min}°–${t.hip.max}°). Moving weight rearward onto sit bones unloads hands.${couplingNote(Math.min(adjMm, 5), 'back')}`,
       adjMm,
-      metricSummary: `Hip ${m.hip.toFixed(0)}° → ${t.hip.ideal}°`,
+      metricSummary: `Hip ${roundInt(m.hip)}° → ${t.hip.ideal}°`,
       preventsIds: ['hands_wrists', 'knee_back', 'saddle_area']
     }));
+  } else if (hasTightTdcHip) {
+    recs.push(makeRec({
+      priority: 2,
+      area: 'Top-of-Stroke Hip Clearance (TDC)',
+      code: 'tdc_hip_impingement',
+      status: 'borderline',
+      headline: `Open top-of-stroke hip (${roundInt(tdcHip)}° < ${minTdcHip}° min)`,
+      detail: `At the top of your pedal stroke, hip angle closes to ${roundInt(tdcHip)}° (target ≥ ${minTdcHip}° for ${profile.name}). Raise bars ${formatMmRange(10, 15, safeUnits)} or consider ${formatMmRange(2.5, 5, safeUnits)} shorter cranks to relieve hip-flexor pinching.`,
+      adjMm: 10,
+      metricSummary: `TDC Hip ${roundInt(tdcHip)}° → ≥${minTdcHip}°`,
+      preventsIds: ['low_back', 'knee_front']
+    }));
+  } else if (!isMtb && kopsExtreme && Number.isFinite(kopsOffsetMm)) {
+    const dir = kopsOffsetMm > 0 ? 'back' : 'forward';
+    recs.push(makeRec({
+      priority: 2,
+      area: 'Saddle Fore-Aft (Balance Check)',
+      code: 'kops_outlier_info',
+      status: 'borderline',
+      headline: `Verify center-of-mass balance (Knee-to-Spindle ${kopsOffsetMm > 0 ? '+' : ''}${formatMm(Math.round(kopsOffsetMm), safeUnits)})`,
+      detail: `Knee-to-spindle offset is an extreme road outlier (${kopsOffsetMm > 0 ? '+' : ''}${formatMm(Math.round(kopsOffsetMm), safeUnits)}). Run the Hands-Off Balance Test first; if unbalanced, shift saddle ${formatMm(5, safeUnits)} ${dir}.${couplingNote(5, dir)}`,
+      adjMm: 5,
+      metricSummary: `Offset ${kopsOffsetMm > 0 ? '+' : ''}${formatMm(Math.round(kopsOffsetMm), safeUnits)}`,
+      preventsIds: kopsOffsetMm > 0 ? ['hands_wrists', 'knee_front'] : ['knee_back']
+    }));
   } else {
+    const kopsTxt =
+      isDynamic && Number.isFinite(kopsOffsetMm)
+        ? ` Knee-to-Spindle Offset (info): ${kopsOffsetMm > 0 ? '+' : ''}${formatMm(Math.round(kopsOffsetMm), safeUnits)} ${kopsOffsetMm >= 0 ? 'forward' : 'rearward'}.`
+        : '';
     recs.push(makeRec({
       priority: 2,
       area: 'Saddle Fore-Aft & Hip Openness',
       code: 'hip_openness_optimal',
       status: 'optimal',
       headline: 'Hip openness & saddle fore-aft look balanced',
-      detail: `Hip angle at BDC (${m.hip.toFixed(0)}°) sits cleanly within the ${t.hip.min}°–${t.hip.max}° target range for smooth glute recruitment.`,
-      metricSummary: `Hip ${m.hip.toFixed(0)}° (Optimal)`,
+      detail: `Hip angle (${roundInt(m.hip)}° ± 2°) sits inside ${t.hip.min}°–${t.hip.max}°${isDynamic && tdcHip ? ` with ${roundInt(tdcHip)}° TDC clearance` : ''}.${kopsTxt}`,
+      metricSummary: `Hip ${roundInt(m.hip)}° (Optimal)`,
       preventsIds: []
     }));
   }
 
-  // 3. Handlebar Height (torso)
+  // 3. Handlebar Height (all-frame averaged torso)
+  const postureLabel = isDynamic ? `averaged across ${frameCount} frames` : 'measured';
   const torsoStatus = evaluateStatus(m.torso, t.torso);
   if (m.torso < t.torso.min) {
     const adjMm = Math.min(35, Math.max(5, Math.round((t.torso.ideal - m.torso) * 3.0)));
-    const barOption = profile.category === 'mtb'
-      ? `a ${formatMmRange(20, 35, safeUnits)} riser bar`
-      : 'a compact bar / higher-rise stem';
+    const barOption = isMtb ? `a ${formatMmRange(20, 35, safeUnits)} riser bar` : 'a compact bar / higher-rise stem';
     recs.push(makeRec({
       priority: 3,
       area: 'Handlebar Height (Stack / Rise)',
       code: 'raise_bars',
       status: torsoStatus,
-      headline: `Raise handlebars by ${formatMm(adjMm, safeUnits)}`,
-      detail: `Torso angle is aggressive (${m.torso.toFixed(0)}° vs ${t.torso.min}°–${t.torso.max}°). Add headset spacers, flip the stem upward, or switch to ${barOption} to ease lumbar and neck load.`,
+      headline: formatStagedTarget(adjMm, 'Raise handlebars by', safeUnits),
+      detail: `Torso angle (${roundInt(m.torso)}° ± 2° ${postureLabel} vs ${t.torso.min}°–${t.torso.max}°) is low. Add spacers, flip stem upward, or try ${barOption} to ease lumbar and neck load.`,
       adjMm,
-      metricSummary: `Torso ${m.torso.toFixed(0)}° → ${t.torso.ideal}°`,
+      metricSummary: `Torso ${roundInt(m.torso)}° → ${t.torso.ideal}°`,
       preventsIds: ['low_back', 'neck_shoulder', 'saddle_area']
     }));
   } else if (m.torso > t.torso.max) {
@@ -370,10 +655,10 @@ export function generateRecommendations(metrics, bikeType = 'road_endurance', in
       area: 'Handlebar Height (Stack / Rise)',
       code: 'lower_bars',
       status: torsoStatus,
-      headline: `Lower handlebars by ${formatMm(adjMm, safeUnits)} (optional for efficiency)`,
-      detail: `Torso posture is very upright (${m.torso.toFixed(0)}° vs ${t.torso.min}°–${t.torso.max}°), concentrating vertical load on your sit bones and lightening front-wheel traction on climbs.`,
+      headline: formatStagedTarget(adjMm, 'Lower handlebars by', safeUnits) + ' (optional)',
+      detail: `Torso posture (${roundInt(m.torso)}° ± 2° ${postureLabel} vs ${t.torso.min}°–${t.torso.max}°) is very upright, concentrating vertical load on sit bones and reducing front-wheel climbing traction.`,
       adjMm,
-      metricSummary: `Torso ${m.torso.toFixed(0)}° → ${t.torso.ideal}°`,
+      metricSummary: `Torso ${roundInt(m.torso)}° → ${t.torso.ideal}°`,
       preventsIds: ['saddle_area']
     }));
   } else {
@@ -383,13 +668,13 @@ export function generateRecommendations(metrics, bikeType = 'road_endurance', in
       code: 'bar_height_optimal',
       status: 'optimal',
       headline: 'Handlebar height is well balanced',
-      detail: `Torso inclination (${m.torso.toFixed(0)}°) is inside the ${t.torso.min}°–${t.torso.max}° band for ${profile.name}.`,
-      metricSummary: `Torso ${m.torso.toFixed(0)}° (Optimal)`,
+      detail: `Torso inclination (${roundInt(m.torso)}° ± 2° ${postureLabel}) is inside the ${t.torso.min}°–${t.torso.max}° target band for ${profile.name}.`,
+      metricSummary: `Torso ${roundInt(m.torso)}° (Optimal)`,
       preventsIds: []
     }));
   }
 
-  // 4. Cockpit Reach (shoulder)
+  // 4. Cockpit Reach (all-frame averaged shoulder-to-torso)
   const shoulderStatus = evaluateStatus(m.shoulder, t.shoulder);
   if (m.shoulder > t.shoulder.max) {
     const adjMm = Math.min(30, Math.max(10, Math.round(((m.shoulder - t.shoulder.ideal) * 2.2) / 5) * 5));
@@ -398,10 +683,10 @@ export function generateRecommendations(metrics, bikeType = 'road_endurance', in
       area: 'Cockpit Reach (Stem Length)',
       code: 'shorten_stem',
       status: shoulderStatus,
-      headline: `Shorten stem by ${formatMm(adjMm, safeUnits)}`,
-      detail: `Shoulder angle is stretched (${m.shoulder.toFixed(0)}° vs ${t.shoulder.min}°–${t.shoulder.max}°). Over-reaching shifts excess weight onto hands and upper traps; avoid sliding the saddle too far forward just to compensate for stem length.`,
+      headline: formatStagedTarget(adjMm, 'Shorten stem by', safeUnits),
+      detail: `Shoulder-to-torso angle (${roundInt(m.shoulder)}° ± 2° ${postureLabel} vs ${t.shoulder.min}°–${t.shoulder.max}°) is stretched. Check saddle tilt (0° to −1°) first, then shorten stem—never slam the saddle forward just to fix reach.`,
       adjMm,
-      metricSummary: `Shoulder ${m.shoulder.toFixed(0)}° → ${t.shoulder.ideal}°`,
+      metricSummary: `Shoulder ${roundInt(m.shoulder)}° → ${t.shoulder.ideal}°`,
       preventsIds: ['hands_wrists', 'neck_shoulder', 'low_back']
     }));
   } else if (m.shoulder < t.shoulder.min) {
@@ -411,10 +696,10 @@ export function generateRecommendations(metrics, bikeType = 'road_endurance', in
       area: 'Cockpit Reach (Stem Length)',
       code: 'lengthen_stem',
       status: shoulderStatus,
-      headline: `Lengthen stem by ${formatMm(adjMm, safeUnits)}`,
-      detail: `Shoulder angle is cramped (${m.shoulder.toFixed(0)}° vs ${t.shoulder.min}°–${t.shoulder.max}°). A slightly longer cockpit opens chest breathing and reduces upper-shoulder bunching on climbs.`,
+      headline: formatStagedTarget(adjMm, 'Lengthen stem by', safeUnits),
+      detail: `Shoulder-to-torso angle (${roundInt(m.shoulder)}° ± 2° ${postureLabel} vs ${t.shoulder.min}°–${t.shoulder.max}°) is cramped. A slightly longer stem opens breathing and reduces shoulder bunching.`,
       adjMm,
-      metricSummary: `Shoulder ${m.shoulder.toFixed(0)}° → ${t.shoulder.ideal}°`,
+      metricSummary: `Shoulder ${roundInt(m.shoulder)}° → ${t.shoulder.ideal}°`,
       preventsIds: ['neck_shoulder']
     }));
   } else {
@@ -424,13 +709,13 @@ export function generateRecommendations(metrics, bikeType = 'road_endurance', in
       code: 'reach_optimal',
       status: 'optimal',
       headline: 'Reach & stem length look dialed',
-      detail: `Shoulder angle (${m.shoulder.toFixed(0)}°) is inside the ${t.shoulder.min}°–${t.shoulder.max}° range.`,
-      metricSummary: `Shoulder ${m.shoulder.toFixed(0)}° (Optimal)`,
+      detail: `Shoulder-to-torso angle (${roundInt(m.shoulder)}° ± 2° ${postureLabel}) is inside the ${t.shoulder.min}°–${t.shoulder.max}° range.`,
+      metricSummary: `Shoulder ${roundInt(m.shoulder)}° (Optimal)`,
       preventsIds: []
     }));
   }
 
-  // 5. Elbow Comfort & Shock Absorption (elbow)
+  // 5. Elbow Comfort & Shock Absorption
   const elbowStatus = evaluateStatus(m.elbow, t.elbow);
   if (m.elbow < t.elbow.min) {
     const adjMm = 10;
@@ -440,9 +725,9 @@ export function generateRecommendations(metrics, bikeType = 'road_endurance', in
       code: 'soften_elbows',
       status: elbowStatus,
       headline: `Soften elbows to ${t.elbow.min}°–${t.elbow.max}° (shorten reach ${formatMm(adjMm, safeUnits)} if needed)`,
-      detail: `Elbows are nearly locked (${m.elbow.toFixed(0)}° vs ${t.elbow.min}°–${t.elbow.max}°). Straight arms transmit road and trail vibration directly into your wrists, shoulders, and neck.`,
+      detail: `Elbows are nearly locked (${roundInt(m.elbow)}° ± 2° ${postureLabel} vs ${t.elbow.min}°–${t.elbow.max}°). Straight arms transmit road/trail shock into wrists, shoulders, and neck.`,
       adjMm,
-      metricSummary: `Elbow ${m.elbow.toFixed(0)}° → ${t.elbow.ideal}°`,
+      metricSummary: `Elbow ${roundInt(m.elbow)}° → ${t.elbow.ideal}°`,
       preventsIds: ['hands_wrists', 'neck_shoulder']
     }));
   } else if (m.elbow > t.elbow.max) {
@@ -452,8 +737,8 @@ export function generateRecommendations(metrics, bikeType = 'road_endurance', in
       code: 'reduce_elbow_bend',
       status: elbowStatus,
       headline: 'Check saddle tilt (0° to −1°) & handlebar height',
-      detail: `Elbow bend is deep (${m.elbow.toFixed(0)}° vs ${t.elbow.min}°–${t.elbow.max}°), which can fatigue triceps and palms unless you are intentionally holding an aero or descending attack stance.`,
-      metricSummary: `Elbow ${m.elbow.toFixed(0)}° → ${t.elbow.ideal}°`,
+      detail: `Elbow bend is deep (${roundInt(m.elbow)}° ± 2° ${postureLabel} vs ${t.elbow.min}°–${t.elbow.max}°), fatiguing triceps/palms unless holding an intentional aero or attack stance.`,
+      metricSummary: `Elbow ${roundInt(m.elbow)}° → ${t.elbow.ideal}°`,
       preventsIds: ['hands_wrists']
     }));
   } else {
@@ -463,25 +748,48 @@ export function generateRecommendations(metrics, bikeType = 'road_endurance', in
       code: 'elbow_optimal',
       status: 'optimal',
       headline: 'Elbow bend is relaxed & shock-absorbing',
-      detail: `Elbow flexion (${m.elbow.toFixed(0)}°) is inside the ${t.elbow.min}°–${t.elbow.max}° comfort window.`,
-      metricSummary: `Elbow ${m.elbow.toFixed(0)}° (Optimal)`,
+      detail: `Elbow flexion (${roundInt(m.elbow)}° ± 2° ${postureLabel}) is inside the ${t.elbow.min}°–${t.elbow.max}° comfort window.`,
+      metricSummary: `Elbow ${roundInt(m.elbow)}° (Optimal)`,
       preventsIds: []
     }));
   }
 
-  // 6. Contact-Point Baseline (always included, status: 'optimal')
-  if (profile.category === 'mtb') {
-    const barRange = profile.id === 'mtb_xc'
-      ? formatMmRange(700, 740, safeUnits)
-      : formatMmRange(740, 780, safeUnits);
+  // 6. Contact Points, Ankling Delta (>20°), Heel Drop & Cadence
+  if (hasExcessAnkling) {
     recs.push(makeRec({
       priority: 6,
-      area: 'Saddle Tilt & Foot / Cleat Setup',
+      area: 'Foot / Cleat Stability (Ankling Delta)',
+      code: 'cleat_rearward_ankling',
+      status: 'borderline',
+      headline: `Unstable ankle (${roundInt(ankleRangeDeg)}° delta > 20°) — shift cleats ${formatMmRange(3, 5, safeUnits)} rearward`,
+      detail: `Ankling range reached ${roundInt(ankleRangeDeg)}° across the stroke (> 20° threshold), over-working calves and Achilles. Move cleats rearward toward midfoot and re-verify saddle height.${hasLowCadence ? ` Also spin an easier gear (${cadenceRpm} RPM → 80–95 RPM).` : ''}`,
+      adjMm: 4,
+      metricSummary: `Ankling ${roundInt(ankleRangeDeg)}° → ≤20°`,
+      preventsIds: ['foot_achilles', 'knee_front']
+    }));
+  } else if (hasLowCadence) {
+    recs.push(makeRec({
+      priority: 6,
+      area: 'Pedaling Cadence & Contact Points',
+      code: 'raise_cadence',
+      status: 'borderline',
+      headline: `Spin easier gear (${cadenceRpm} RPM → aim for 80–95 RPM)`,
+      detail: `Your clip averaged ${cadenceRpm} RPM. Grinding below 70 RPM spikes patellofemoral knee force; pair higher cadence with a level saddle (0° to −1°) and neutral cleat float.`,
+      metricSummary: `${cadenceRpm} RPM → 80–95 RPM`,
+      preventsIds: ['knee_front', 'foot_achilles']
+    }));
+  } else if (isMtb) {
+    const barRange = profile.id === 'mtb_xc'
+      ? formatMmRange(700, 760, safeUnits)
+      : formatMmRange(740, 800, safeUnits);
+    recs.push(makeRec({
+      priority: 6,
+      area: 'Saddle Tilt & MTB Cockpit Contacts',
       code: 'contact_points_mtb',
       status: 'optimal',
-      headline: 'Set saddle tilt 0° to −2° & bar backsweep 7°–12°',
-      detail: `Angle brake levers 30°–45° downward so wrists stay straight, verify bar width (${barRange}), and use a midfoot pedal bias for trail stability and calf relief.`,
-      metricSummary: 'Contact-Point Baseline',
+      headline: 'Set saddle tilt 0° to −2° & brake levers 30°–45° down',
+      detail: `Keep wrists straight over brake levers, use 7°–12° bar backsweep (${barRange} width by height), and run midfoot pedal bias for descending control and calf relief.`,
+      metricSummary: 'MTB Contact Baseline',
       preventsIds: ['saddle_area', 'foot_achilles', 'hands_wrists']
     }));
   } else {
@@ -491,13 +799,155 @@ export function generateRecommendations(metrics, bikeType = 'road_endurance', in
       code: 'contact_points_road',
       status: 'optimal',
       headline: `Set saddle level (0° to −1°) & cleats ${formatMmRange(3, 6, safeUnits)} behind ball of foot`,
-      detail: 'A level saddle keeps weight on your sit bones rather than your hands; neutral cleat float (4.5°–6°) with slight rearward bias protects Achilles, forefoot, and inner/outer knee tracking.',
+      detail: 'A level saddle keeps weight on sit bones rather than hands; neutral cleat float (4.5°–6°) with rearward bias protects Achilles, forefoot, and knee tracking.',
       metricSummary: 'Contact-Point Baseline',
       preventsIds: ['saddle_area', 'foot_achilles', 'hands_wrists', 'knee_inside']
     }));
   }
 
   return recs.map((rec, idx) => ({ ...rec, stepNumber: idx + 1 }));
+}
+
+/**
+ * Phase 3.2: MTB Standing Attack Position Analysis (Static Photo: Dropper down, pedals level 3 & 9 o'clock).
+ */
+export function analyzeMtbAttackPosition(
+  landmarks,
+  bikeType = 'mtb_trail',
+  photoWidth = 960,
+  photoHeight = 640,
+  facingRight = true,
+  calibration = null,
+  units = 'metric'
+) {
+  const profile = BIKE_PROFILES[bikeType] || BIKE_PROFILES.mtb_trail;
+  const m = computeMetrics(landmarks, photoWidth, photoHeight, facingRight, calibration);
+  const safeUnits = units === 'imperial' ? 'imperial' : 'metric';
+  const tiltRad = calibration?.hasAutoLevel && Number.isFinite(calibration.tiltRad) ? calibration.tiltRad : 0;
+
+  const toPt = (lm) =>
+    lm && Number.isFinite(lm.x) && Number.isFinite(lm.y)
+      ? rotatePixelPoint({ x: lm.x * photoWidth, y: lm.y * photoHeight }, tiltRad)
+      : null;
+
+  const hip = toPt(landmarks?.hip);
+  const knee = toPt(landmarks?.knee);
+  const ankle = toPt(landmarks?.ankle);
+  const elbow = toPt(landmarks?.elbow);
+  const wrist = toPt(landmarks?.wrist);
+
+  // Estimate mm/px from calibration or anatomical shin (~400 mm)
+  const shinPx = hip && knee && ankle ? Math.max(20, segLen(knee, ankle)) : 120;
+  const mmPerPx = calibration?.mmPerPx > 0 ? calibration.mmPerPx : 400 / shinPx;
+
+  // Hip-to-BB horizontal offset (negative = hips cleanly behind BB/pedal midline)
+  const dir = facingRight ? 1 : -1;
+  const hipToBbMm = hip && ankle ? Math.round((hip.x - ankle.x) * dir * mmPerPx) : -60;
+  const hipStatus =
+    hipToBbMm >= MTB_ATTACK_TARGETS.hipToBbOffsetMm.min && hipToBbMm <= MTB_ATTACK_TARGETS.hipToBbOffsetMm.max
+      ? 'optimal'
+      : hipToBbMm > -20
+        ? 'adjust'
+        : 'borderline';
+
+  const elbowLocked = m.elbow < MTB_ATTACK_TARGETS.elbowFlex.lockedBelow;
+  const elbowStatus = elbowLocked
+    ? 'adjust'
+    : evaluateStatus(m.elbow, MTB_ATTACK_TARGETS.elbowFlex);
+
+  const kneeStatus = evaluateStatus(m.kneeFlex, MTB_ATTACK_TARGETS.kneeFlex);
+
+  // Forearm pitch to horizontal for brake lever rotation guidance
+  let forearmDownDeg = 25;
+  if (elbow && wrist) {
+    const dx = Math.abs(wrist.x - elbow.x);
+    const dy = wrist.y - elbow.y;
+    forearmDownDeg = Math.round(Math.atan2(dy, Math.max(1, dx)) * (180 / Math.PI));
+  }
+  const leverTargetMin = Math.max(25, Math.min(45, forearmDownDeg));
+  const leverTargetMax = Math.min(50, leverTargetMin + 10);
+
+  const checks = [
+    {
+      id: 'hip_offset',
+      label: 'Hip-to-BB Horizontal Offset',
+      valueText: `${hipToBbMm > 0 ? '+' : ''}${formatMm(hipToBbMm, safeUnits)}`,
+      targetText: `${formatMm(-100, safeUnits)} to ${formatMm(-20, safeUnits)} (behind BB)`,
+      status: hipStatus,
+      detail:
+        hipToBbMm > -20
+          ? 'Hips are forward over the top tube — hinge hips further back and drop heels to stay centered on steep descents.'
+          : hipToBbMm < -100
+            ? 'Weight is very far back over the rear wheel — keep chest slightly lower over the stem for front-tire grip.'
+            : 'Centered athletic stance with hips cleanly behind the bottom bracket.'
+    },
+    {
+      id: 'elbow_flex',
+      label: 'Standing Elbow Flexion',
+      valueText: `${roundInt(m.elbow)}° ± 2°`,
+      targetText: '35°–65° bend',
+      status: elbowStatus,
+      detail: elbowLocked
+        ? 'Locked arms (< 20° bend) — reach may be too long or bars too low. Bend elbows out wide ("row/push-up" stance) or test a 10 mm shorter stem / +15 mm bar rise.'
+        : elbowStatus === 'optimal'
+          ? 'Great active suspension in your arms — ready to absorb trail hits.'
+          : 'Slightly outside the 35°–65° athletic range — drop chest slightly and keep elbows wide.'
+    },
+    {
+      id: 'knee_flex',
+      label: 'Standing Knee Flexion',
+      valueText: `${roundInt(m.kneeFlex)}° ± 2°`,
+      targetText: '25°–45° bend',
+      status: kneeStatus,
+      detail:
+        m.kneeFlex < 25
+          ? 'Legs are too straight — bend knees more and drop heels slightly to unlock trail suspension.'
+          : m.kneeFlex > 45
+            ? 'Deep squat stance — stand slightly taller to save quads on long descents.'
+            : 'Balanced knee bend for active trail absorption.'
+    },
+    {
+      id: 'wrist_levers',
+      label: 'Wrist Alignment & Brake Levers',
+      valueText: `Forearm ~${Math.max(0, forearmDownDeg)}° down`,
+      targetText: `Levers ${leverTargetMin}°–${leverTargetMax}° down`,
+      status: forearmDownDeg >= 15 && forearmDownDeg <= 48 ? 'optimal' : 'borderline',
+      detail: `Rotate brake levers downward (${leverTargetMin}°–${leverTargetMax}°) so your forearm, wrist, and braking fingers form one straight line without upward wrist bend.`
+    },
+    {
+      id: 'bar_drop_context',
+      label: `Saddle-to-Bar Drop Context (${profile.name})`,
+      valueText: formatMmRange(profile.saddleBarDropRangeMm[0], profile.saddleBarDropRangeMm[1], safeUnits),
+      targetText: profile.id === 'mtb_xc' ? 'XC: bars below full saddle' : 'Trail: level to +30 mm rise',
+      status: 'optimal',
+      detail:
+        profile.id === 'mtb_xc'
+          ? 'XC typical bar height sits 15–60 mm below full climbing saddle height for steep-climb front-wheel weighting.'
+          : 'Trail/Enduro bars typically sit from 15 mm below up to 30 mm above full saddle height for steep descending confidence.'
+    }
+  ];
+
+  const badCount = checks.filter((c) => c.status === 'adjust').length;
+  const warnCount = checks.filter((c) => c.status === 'borderline').length;
+  const score = Math.max(40, Math.min(100, 100 - badCount * 22 - warnCount * 10));
+  const colorToken = score >= 85 ? 'success' : score >= 68 ? 'warning' : 'error';
+  const headline =
+    score >= 85
+      ? 'Dialed MTB Attack Position'
+      : score >= 68
+        ? 'Solid Stance — Minor Cockpit / Balance Tweaks'
+        : 'Attack Stance Needs Cockpit or Hinge Adjustment';
+
+  return {
+    mode: 'mtb_attack',
+    bikeType: profile.id,
+    score,
+    colorToken,
+    headline,
+    metrics: m,
+    hipToBbMm,
+    checks
+  };
 }
 
 /**
@@ -643,28 +1093,62 @@ export function computeComparison(beforeSession, afterSession, bikeType) {
 }
 
 /**
- * KB-aligned baseline fit calculator from inseam (cm), shoulder width (cm), and bikeType.
+ * Phase 4.2: Upgraded Baseline Setup Calculator
+ * Supports optional heightCm, crankLengthMm (165|170|172.5|175), and pedalType ('road_clipless'|'mtb_spd'|'mtb_flat')
+ * while remaining 100% backwards-compatible with 3-argument callers.
  */
-export function computeBaselineCalculator(inseamCm = 82, shoulderCm = 42, bikeType = 'road_endurance') {
+export function computeBaselineCalculator(
+  inseamCm = 82,
+  shoulderCm = 42,
+  bikeType = 'road_endurance',
+  options = {}
+) {
   const safeInseam = Number.isFinite(inseamCm) && inseamCm > 0
     ? Math.max(55, Math.min(115, inseamCm))
     : 82;
   const safeShoulder = Number.isFinite(shoulderCm) && shoulderCm > 0
     ? Math.max(30, Math.min(58, shoulderCm))
     : 42;
+  const safeHeight = Number.isFinite(options?.heightCm) && options.heightCm >= 135 && options.heightCm <= 215
+    ? options.heightCm
+    : Math.round(safeInseam / 0.465);
+  const crankLengthMm = Number.isFinite(options?.crankLengthMm) && options.crankLengthMm >= 150 && options.crankLengthMm <= 185
+    ? options.crankLengthMm
+    : 172.5;
+  const pedalType =
+    options?.pedalType === 'mtb_flat' || options?.pedalType === 'mtb_spd'
+      ? options.pedalType
+      : bikeType === 'mtb_trail'
+        ? 'mtb_flat'
+        : bikeType === 'mtb_xc'
+          ? 'mtb_spd'
+          : 'road_clipless';
+
+  // Saddle height starting window (BB to top of saddle):
+  // Base 8.73..8.83 * inseamCm + (172.5 - crankLengthMm) + pedal offset (-4 mm MTB flats, -2 mm SPD)
+  const crankOffsetMm = 172.5 - crankLengthMm;
+  const pedalOffsetMm = pedalType === 'mtb_flat' ? -4 : pedalType === 'mtb_spd' ? -2 : 0;
+  const saddleWindowLowMm = Math.round(safeInseam * 8.73 + crankOffsetMm + pedalOffsetMm);
+  const saddleWindowHighMm = Math.round(safeInseam * 8.83 + crankOffsetMm + pedalOffsetMm);
 
   const lemondSaddleCm = round1(safeInseam * 0.883);
   const method109Cm = round1(safeInseam * 1.09);
 
+  // Informational crank length check: inseamCm * 2.0..2.1 mm capped 165-175 mm
+  const rawCrankLow = Math.max(165, Math.min(175, Math.round((safeInseam * 2.0) / 2.5) * 2.5));
+  const rawCrankHigh = Math.max(165, Math.min(175, Math.round((safeInseam * 2.1) / 2.5) * 2.5));
   let crankMm;
   if (safeInseam < 76) crankMm = 165;
   else if (safeInseam < 82) crankMm = 170;
   else if (safeInseam < 87) crankMm = 172.5;
   else crankMm = 175;
 
+  // Handlebar width: Road = shoulderWidthCm rounded to 20 mm; MTB = height-based starting width
   const roadBarMm = Math.max(360, Math.min(460, Math.round((safeShoulder * 10) / 20) * 20));
-  const mtbXcBarRangeMm = [700, 740];
-  const mtbTrailBarRangeMm = [740, 780];
+  const xcBarCenter = Math.max(700, Math.min(760, Math.round((safeHeight * 4.2) / 10) * 10));
+  const trailBarCenter = Math.max(740, Math.min(800, Math.round((safeHeight * 4.35) / 10) * 10));
+  const mtbXcBarRangeMm = [Math.max(700, xcBarCenter - 10), Math.min(760, xcBarCenter + 10)];
+  const mtbTrailBarRangeMm = [Math.max(740, trailBarCenter - 10), Math.min(800, trailBarCenter + 10)];
 
   const stemByType = {
     road_endurance: [80, 100],
@@ -674,11 +1158,11 @@ export function computeBaselineCalculator(inseamCm = 82, shoulderCm = 42, bikeTy
     indoor_trainer: [70, 100]
   };
   const barDropByType = {
-    road_endurance: [20, 50],
-    road_race:      [60, 100],
-    mtb_xc:         [0, 30],
-    mtb_trail:      [-20, 10],
-    indoor_trainer: [0, 40]
+    road_endurance: [-70, -15],
+    road_race:      [-110, -55],
+    mtb_xc:         [-60, -15],
+    mtb_trail:      [-15, 30],
+    indoor_trainer: [-50, 10]
   };
 
   const stemRangeMm = [...(stemByType[bikeType] || stemByType.road_endurance)];
@@ -686,17 +1170,25 @@ export function computeBaselineCalculator(inseamCm = 82, shoulderCm = 42, bikeTy
   const approxFrameCm = Math.round(safeInseam * 0.665);
 
   let approxMtbSize;
-  if (safeInseam < 74) approxMtbSize = 'XS';
-  else if (safeInseam < 79) approxMtbSize = 'S';
-  else if (safeInseam < 84) approxMtbSize = 'M';
-  else if (safeInseam < 89) approxMtbSize = 'L';
+  if (safeInseam < 75) approxMtbSize = 'S';
+  else if (safeInseam < 81) approxMtbSize = 'M';
+  else if (safeInseam < 87) approxMtbSize = 'L';
   else approxMtbSize = 'XL';
 
   return {
+    inseamCm: safeInseam,
+    shoulderCm: safeShoulder,
+    heightCm: safeHeight,
+    crankLengthMm,
+    pedalType,
+    saddleWindowMm: [saddleWindowLowMm, saddleWindowHighMm],
     lemondSaddleCm,
     method109Cm,
     crankMm,
+    crankRangeMm: [Math.min(rawCrankLow, rawCrankHigh), Math.max(rawCrankLow, rawCrankHigh)],
     roadBarMm,
+    mtbXcBarMm: xcBarCenter,
+    mtbTrailBarMm: trailBarCenter,
     mtbXcBarRangeMm,
     mtbTrailBarRangeMm,
     stemRangeMm,
@@ -707,243 +1199,437 @@ export function computeBaselineCalculator(inseamCm = 82, shoulderCm = 42, bikeTy
 }
 
 /**
- * Analyze a sequence of dynamic pedaling frames (12 fps) to find exact BDC & TDC keyframes,
- * dynamic knee extension (30-40 deg), TDC hip closure, ankle angle range, and hip vertical bounce.
- *
- * @param {Array<{ timeSec: number, landmarks: object, facingRight?: boolean }>} frames
- * @param {string} [bikeType='road_endurance']
- * @param {number} [photoWidth=960]
- * @param {number} [photoHeight=640]
- * @param {boolean} [facingRight=true]
+ * Phase 1 + Phase 2 Dynamic Pedaling Analyzer:
+ * - Discards first & last 0.5 s of clips >= 2.5 s for steady-state revolutions
+ * - Evaluates Peak Leg Extension (min knee flexion in bottom half of each revolution, ~140°–200°)
+ *   and Peak Flexion / Min Closed Hip across top half (~330°–30°), NOT fixed 6/12 o'clock
+ * - Applies Bike-Plane auto-level rotation & mm/px scale when calibrated
+ * - Tracks Foot Pitch at Peak Extension + Ankling Delta (Masked High Saddle / Excess Ankling / Heel Drop)
+ * - Measures Bike-Relative Hip Bounce in mm (canceling tripod shake against static handlebar wrist)
+ * - Computes Knee-to-Spindle Offset in mm as informational reference (demoted on MTB)
  */
 export function computeDynamicSummary(
   frames,
   bikeType = 'road_endurance',
   photoWidth = 960,
   photoHeight = 640,
-  facingRight = true
+  facingRight = true,
+  calibration = null
 ) {
   if (!Array.isArray(frames) || frames.length === 0) return null;
 
+  const profile = BIKE_PROFILES[bikeType] || BIKE_PROFILES.road_endurance;
+  const dynTargets = getDisciplineTargets(bikeType, true);
+  const isMtb = profile.category === 'mtb';
+  const tiltRad = calibration?.hasAutoLevel && Number.isFinite(calibration.tiltRad) ? calibration.tiltRad : 0;
+
   const series = [];
-  let bdcIndex = 0;
-  let tdcIndex = 0;
-  let maxAnkleY = -Infinity;
   let minAnkleY = Infinity;
-  let minHipY = Infinity;
-  let maxHipY = -Infinity;
-  let minAnkleAngle = Infinity;
-  let maxAnkleAngle = -Infinity;
+  let maxAnkleY = -Infinity;
   let maxForwardAnkleX = -Infinity;
   let threeOclockIndex = 0;
+  let minAnkleAngle = Infinity;
+  let maxAnkleAngle = -Infinity;
+  const shinLengthsPx = [];
 
   for (let i = 0; i < frames.length; i++) {
     const f = frames[i];
     if (!f || !f.landmarks) continue;
     const face = typeof f.facingRight === 'boolean' ? f.facingRight : facingRight;
-    const m = computeMetrics(f.landmarks, photoWidth, photoHeight, face);
+    const m = computeMetrics(f.landmarks, photoWidth, photoHeight, face, calibration);
 
-    const ankleY = f.landmarks.ankle?.y ?? 0.5;
-    const ankleX = f.landmarks.ankle?.x ?? 0.5;
-    const hipY = f.landmarks.hip?.y ?? 0.5;
-    const knee = f.landmarks.knee;
-    const ankle = f.landmarks.ankle;
-    const foot = f.extraLandmarks?.foot || f.landmarks.foot || null;
+    const toLeveledPx = (pt) =>
+      pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)
+        ? rotatePixelPoint({ x: pt.x * photoWidth, y: pt.y * photoHeight }, tiltRad)
+        : null;
 
-    // True Knee->Ankle->FootIndex angle when available; otherwise shin-pitch proxy
+    const hipPx = toLeveledPx(f.landmarks.hip);
+    const kneePx = toLeveledPx(f.landmarks.knee);
+    const anklePx = toLeveledPx(f.landmarks.ankle);
+    const wristPx = toLeveledPx(f.landmarks.wrist);
+    const heelRaw = f.extraLandmarks?.heel || f.landmarks.heel || null;
+    const footRaw = f.extraLandmarks?.foot || f.landmarks.foot || null;
+    const heelPx = toLeveledPx(heelRaw);
+    const footPx = toLeveledPx(footRaw);
+
+    if (kneePx && anklePx) {
+      const sLen = segLen(kneePx, anklePx);
+      if (sLen > 15) shinLengthsPx.push(sLen);
+    }
+
+    const ankleY = anklePx ? anklePx.y / photoHeight : (f.landmarks.ankle?.y ?? 0.5);
+    const ankleX = anklePx ? anklePx.x / photoWidth : (f.landmarks.ankle?.x ?? 0.5);
+    const hipY = hipPx ? hipPx.y / photoHeight : (f.landmarks.hip?.y ?? 0.5);
+    const wristY = wristPx ? wristPx.y / photoHeight : null;
+
+    // True Knee -> Ankle -> 5th Metatarsal angle when available; otherwise shin-pitch proxy
     const ankleAngle =
-      knee && ankle && foot
-        ? angleBetween(knee, ankle, foot, photoWidth, photoHeight)
-        : knee && ankle
-          ? Math.atan2((ankle.y - knee.y) * photoHeight, (ankle.x - knee.x) * photoWidth * (face ? 1 : -1)) *
-            (180 / Math.PI)
+      kneePx && anklePx && footPx
+        ? angleBetween(kneePx, anklePx, footPx)
+        : kneePx && anklePx
+          ? Math.atan2(anklePx.y - kneePx.y, (anklePx.x - kneePx.x) * (face ? 1 : -1)) * (180 / Math.PI)
           : 90;
 
-    if (ankleY > maxAnkleY) {
-      maxAnkleY = ankleY;
-      bdcIndex = series.length;
+    // Foot pitch relative to leveled horizontal (positive = toe-down, negative = heel-drop)
+    let footPitchDownDeg = null;
+    const rearFoot = heelPx || anklePx;
+    if (rearFoot && footPx) {
+      const dxF = (footPx.x - rearFoot.x) * (face ? 1 : -1);
+      const dyF = footPx.y - rearFoot.y;
+      if (dxF > 4) {
+        footPitchDownDeg = round1(Math.atan2(dyF, dxF) * (180 / Math.PI));
+      }
     }
-    if (ankleY < minAnkleY) {
-      minAnkleY = ankleY;
-      tdcIndex = series.length;
-    }
+
     const forwardX = face ? ankleX : 1 - ankleX;
+    if (ankleY > maxAnkleY) maxAnkleY = ankleY;
+    if (ankleY < minAnkleY) minAnkleY = ankleY;
     if (forwardX > maxForwardAnkleX) {
       maxForwardAnkleX = forwardX;
       threeOclockIndex = series.length;
     }
-    if (hipY < minHipY) minHipY = hipY;
-    if (hipY > maxHipY) maxHipY = hipY;
     if (ankleAngle < minAnkleAngle) minAnkleAngle = ankleAngle;
     if (ankleAngle > maxAnkleAngle) maxAnkleAngle = ankleAngle;
 
     series.push({
       frameIndex: i,
-      timeSec: Math.round((f.timeSec ?? i / 12) * 100) / 100,
+      timeSec: Math.round((f.timeSec ?? i / 15) * 100) / 100,
       kneeFlex: m.kneeFlex,
       hip: m.hip,
       torso: m.torso,
       shoulder: m.shoulder,
       elbow: m.elbow,
       ankleY: Math.round(ankleY * 1000) / 1000,
+      forwardX: Math.round(forwardX * 1000) / 1000,
       hipY: Math.round(hipY * 1000) / 1000,
-      hasFoot: Boolean(foot)
+      hipYPx: hipPx ? hipPx.y : hipY * photoHeight,
+      wristYPx: wristPx ? wristPx.y : null,
+      ankleAngle,
+      footPitchDownDeg,
+      hasFoot: Boolean(footPx)
     });
   }
 
   if (series.length === 0) return null;
 
-  // Multi-stroke peak detection with amplitude gating so mid-stroke wobbles never pollute BDC/TDC or RPM
-  const ankleSpan = Math.max(0, maxAnkleY - minAnkleY);
-  const bdcFloor = maxAnkleY - ankleSpan * 0.28;
-  const tdcCeil = minAnkleY + ankleSpan * 0.28;
-  const bdcIndices = [];
-  const tdcIndices = [];
-  for (let i = 1; i < series.length - 1; i++) {
-    const prev = series[i - 1].ankleY;
-    const curr = series[i].ankleY;
-    const next = series[i + 1].ankleY;
-    if (
-      curr >= prev &&
-      curr >= next &&
-      (ankleSpan < 0.02 || curr >= bdcFloor) &&
-      (bdcIndices.length === 0 || i - bdcIndices[bdcIndices.length - 1] >= 4)
-    ) {
-      bdcIndices.push(i);
-    }
-    if (
-      curr <= prev &&
-      curr <= next &&
-      (ankleSpan < 0.02 || curr <= tdcCeil) &&
-      (tdcIndices.length === 0 || i - tdcIndices[tdcIndices.length - 1] >= 4)
-    ) {
-      tdcIndices.push(i);
+  // Estimate mm/px from bike-plane calibration or fallback to physiological shin length (~400 mm)
+  const medianShinPx = shinLengthsPx.length
+    ? shinLengthsPx.slice().sort((a, b) => a - b)[Math.floor(shinLengthsPx.length / 2)]
+    : photoHeight * 0.22;
+  const mmPerPx = calibration?.mmPerPx > 0 ? calibration.mmPerPx : 400 / Math.max(25, medianShinPx);
+
+  // Discard first & last 0.5 s for steady-state stroke extraction when clip >= 2.5 s
+  const totalDur = series[series.length - 1].timeSec - series[0].timeSec;
+  let steadyStart = 0;
+  let steadyEnd = series.length - 1;
+  if (totalDur >= 2.5 && series.length >= 18) {
+    const tMin = series[0].timeSec + 0.5;
+    const tMax = series[series.length - 1].timeSec - 0.5;
+    const sIdx = series.findIndex((s) => s.timeSec >= tMin);
+    let eIdx = series.length - 1;
+    while (eIdx > sIdx && series[eIdx].timeSec > tMax) eIdx--;
+    if (sIdx >= 0 && eIdx - sIdx >= 8) {
+      steadyStart = sIdx;
+      steadyEnd = eIdx;
     }
   }
-  if (bdcIndices.length === 0) bdcIndices.push(bdcIndex);
-  if (tdcIndices.length === 0) tdcIndices.push(tdcIndex);
 
-  // Live cadence (RPM) from average interval between consecutive BDC strokes
+  const ankleSpan = Math.max(0, maxAnkleY - minAnkleY);
+  const midAnkleY = minAnkleY + ankleSpan * 0.5;
+  const minForwardX = Math.min(...series.map((s) => s.forwardX));
+  const forwardSpan = Math.max(0, maxForwardAnkleX - minForwardX);
+  const kopsFrontFloor = maxForwardAnkleX - forwardSpan * 0.28;
+
+  // Phase 1.2: Extract Peak Extension (minimum knee flexion across bottom half of each revolution)
+  // AND Peak Flexion / Min Closed Hip across top half of each revolution!
+  const peakExtIndices = [];
+  const peakFlexIndices = [];
+  const minHipTdcIndices = [];
+  const threeOclockIndices = [];
+
+  // Partition steady window into alternating bottom-half (ankleY >= mid) & top-half (ankleY < mid) arcs
+  let segStart = steadyStart;
+  let inBottom = series[steadyStart].ankleY >= midAnkleY;
+
+  const commitArc = (startIdx, endIdx, isBottomArc) => {
+    if (endIdx - startIdx < 1) return;
+    if (isBottomArc) {
+      let bestExtIdx = startIdx;
+      for (let j = startIdx + 1; j <= endIdx; j++) {
+        if (series[j].kneeFlex < series[bestExtIdx].kneeFlex) bestExtIdx = j;
+      }
+      if (peakExtIndices.length === 0 || bestExtIdx - peakExtIndices[peakExtIndices.length - 1] >= 4) {
+        peakExtIndices.push(bestExtIdx);
+      }
+    } else {
+      let bestFlexIdx = startIdx;
+      let bestHipIdx = startIdx;
+      for (let j = startIdx + 1; j <= endIdx; j++) {
+        if (series[j].kneeFlex > series[bestFlexIdx].kneeFlex) bestFlexIdx = j;
+        if (series[j].hip < series[bestHipIdx].hip) bestHipIdx = j;
+      }
+      if (peakFlexIndices.length === 0 || bestFlexIdx - peakFlexIndices[peakFlexIndices.length - 1] >= 4) {
+        peakFlexIndices.push(bestFlexIdx);
+      }
+      if (minHipTdcIndices.length === 0 || bestHipIdx - minHipTdcIndices[minHipTdcIndices.length - 1] >= 4) {
+        minHipTdcIndices.push(bestHipIdx);
+      }
+    }
+  };
+
+  if (ankleSpan >= 0.025) {
+    for (let i = steadyStart + 1; i <= steadyEnd; i++) {
+      const nowBottom = series[i].ankleY >= midAnkleY;
+      if (nowBottom !== inBottom) {
+        commitArc(segStart, i - 1, inBottom);
+        segStart = i;
+        inBottom = nowBottom;
+      }
+    }
+    commitArc(segStart, steadyEnd, inBottom);
+  }
+
+  // Fallback if clip had minimal vertical ankle sweep (e.g. static test clip)
+  if (peakExtIndices.length === 0) {
+    let minK = steadyStart;
+    for (let i = steadyStart + 1; i <= steadyEnd; i++) {
+      if (series[i].kneeFlex < series[minK].kneeFlex) minK = i;
+    }
+    peakExtIndices.push(minK);
+  }
+  if (peakFlexIndices.length === 0) {
+    let maxK = steadyStart;
+    for (let i = steadyStart + 1; i <= steadyEnd; i++) {
+      if (series[i].kneeFlex > series[maxK].kneeFlex) maxK = i;
+    }
+    peakFlexIndices.push(maxK);
+  }
+  if (minHipTdcIndices.length === 0) {
+    let minH = steadyStart;
+    for (let i = steadyStart + 1; i <= steadyEnd; i++) {
+      if (series[i].hip < series[minH].hip) minH = i;
+    }
+    minHipTdcIndices.push(minH);
+  }
+
+  // 3 o'clock forward power-stroke indices (for informational Knee-to-Spindle offset)
+  for (let i = Math.max(1, steadyStart); i <= Math.min(series.length - 2, steadyEnd); i++) {
+    const prevF = series[i - 1].forwardX;
+    const currF = series[i].forwardX;
+    const nextF = series[i + 1].forwardX;
+    if (
+      currF >= prevF &&
+      currF >= nextF &&
+      (forwardSpan < 0.02 || currF >= kopsFrontFloor) &&
+      (threeOclockIndices.length === 0 || i - threeOclockIndices[threeOclockIndices.length - 1] >= 4)
+    ) {
+      threeOclockIndices.push(i);
+    }
+  }
+  if (threeOclockIndices.length === 0) threeOclockIndices.push(threeOclockIndex);
+
+  // Representative BDC (Peak Extension) & TDC (Peak Flexion) frame indices for canvas scrubbing
+  const bdcIndex = peakExtIndices.reduce((best, idx) =>
+    series[idx].kneeFlex < series[best].kneeFlex ? idx : best,
+    peakExtIndices[0]
+  );
+  const tdcIndex = peakFlexIndices.reduce((best, idx) =>
+    series[idx].kneeFlex > series[best].kneeFlex ? idx : best,
+    peakFlexIndices[0]
+  );
+
+  // Live cadence (RPM) from interval between steady peak-extension strokes
   let cadenceRpm = null;
-  if (bdcIndices.length >= 2) {
-    const firstT = series[bdcIndices[0]].timeSec;
-    const lastT = series[bdcIndices[bdcIndices.length - 1]].timeSec;
+  if (peakExtIndices.length >= 2) {
+    const firstT = series[peakExtIndices[0]].timeSec;
+    const lastT = series[peakExtIndices[peakExtIndices.length - 1]].timeSec;
     const dt = lastT - firstT;
     if (dt > 0.35) {
-      const rpm = Math.round(((bdcIndices.length - 1) / dt) * 60);
-      if (rpm >= 35 && rpm <= 140) cadenceRpm = rpm;
+      const rpm = Math.round(((peakExtIndices.length - 1) / dt) * 60);
+      if (rpm >= 35 && rpm <= 145) cadenceRpm = rpm;
     }
   }
 
-  // 3 o'clock KOPS (Knee-Over-Pedal-Spindle) fore-aft evaluation
-  const threeFrame = frames[series[threeOclockIndex]?.frameIndex ?? threeOclockIndex];
+  // Phase 1.1: Knee-to-Spindle Offset (Informational, in mm) — demoted from pass/fail on MTB
+  const kopsSamplesMm = [];
+  const kopsSamplesPct = [];
+  for (const idx of threeOclockIndices) {
+    const tf = frames[series[idx]?.frameIndex ?? idx];
+    if (tf?.landmarks?.knee && tf?.landmarks?.ankle) {
+      const face = typeof tf.facingRight === 'boolean' ? tf.facingRight : facingRight;
+      const kPx = rotatePixelPoint({ x: tf.landmarks.knee.x * photoWidth, y: tf.landmarks.knee.y * photoHeight }, tiltRad);
+      const footRef = tf.extraLandmarks?.foot || tf.landmarks.ankle;
+      const pPx = rotatePixelPoint({ x: footRef.x * photoWidth, y: footRef.y * photoHeight }, tiltRad);
+      const dxPx = (kPx.x - pPx.x) * (face ? 1 : -1);
+      kopsSamplesMm.push(dxPx * mmPerPx);
+      kopsSamplesPct.push((dxPx / photoWidth) * 100);
+    }
+  }
+  let kopsOffsetMm = null;
   let kopsOffsetPct = null;
+  let kopsOutlier = false;
   let kopsStatus = 'neutral';
-  if (threeFrame?.landmarks?.knee && threeFrame?.landmarks?.ankle) {
-    const face = typeof threeFrame.facingRight === 'boolean' ? threeFrame.facingRight : facingRight;
-    const pedalRefX = threeFrame.extraLandmarks?.foot?.x ?? threeFrame.landmarks.ankle.x;
-    const rawDiff = (threeFrame.landmarks.knee.x - pedalRefX) * (face ? 1 : -1);
-    kopsOffsetPct = Math.round(rawDiff * 1000) / 10; // positive = knee ahead of pedal spindle
-    if (kopsOffsetPct > 3.5) kopsStatus = 'forward';
-    else if (kopsOffsetPct < -4.5) kopsStatus = 'behind';
+  if (kopsSamplesMm.length > 0) {
+    kopsOffsetMm = Math.round(kopsSamplesMm.reduce((a, b) => a + b, 0) / kopsSamplesMm.length);
+    kopsOffsetPct = round1(kopsSamplesPct.reduce((a, b) => a + b, 0) / kopsSamplesPct.length);
+    if (!isMtb && kopsOffsetMm > 35) {
+      kopsOutlier = true;
+      kopsStatus = 'forward';
+    } else if (bikeType === 'mtb_trail' && kopsOffsetMm < -30) {
+      kopsOutlier = true;
+      kopsStatus = 'behind';
+    } else if (!isMtb && kopsOffsetMm < -35) {
+      kopsOutlier = true;
+      kopsStatus = 'behind';
+    }
   }
 
   const avgMetric = (indices, key) => {
     const sum = indices.reduce((acc, idx) => acc + (series[idx]?.[key] ?? 0), 0);
-    return Math.round((sum / indices.length) * 10) / 10;
+    return round1(sum / Math.max(1, indices.length));
+  };
+  const steadySlice = series.slice(steadyStart, steadyEnd + 1);
+  const meanSteady = (key) => {
+    const sum = steadySlice.reduce((acc, s) => acc + (s[key] ?? 0), 0);
+    return round1(sum / Math.max(1, steadySlice.length));
   };
 
   const bdcMetrics = {
-    kneeFlex: avgMetric(bdcIndices, 'kneeFlex'),
-    torso: avgMetric(bdcIndices, 'torso'),
-    shoulder: avgMetric(bdcIndices, 'shoulder'),
-    elbow: avgMetric(bdcIndices, 'elbow'),
-    hip: avgMetric(bdcIndices, 'hip')
+    kneeFlex: avgMetric(peakExtIndices, 'kneeFlex'),
+    torso: avgMetric(peakExtIndices, 'torso'),
+    shoulder: avgMetric(peakExtIndices, 'shoulder'),
+    elbow: avgMetric(peakExtIndices, 'elbow'),
+    hip: avgMetric(peakExtIndices, 'hip')
   };
   const tdcMetrics = {
-    kneeFlex: avgMetric(tdcIndices, 'kneeFlex'),
-    hip: avgMetric(tdcIndices, 'hip')
+    kneeFlex: avgMetric(peakFlexIndices, 'kneeFlex'),
+    hip: avgMetric(minHipTdcIndices, 'hip')
   };
-  const strokeCount = bdcIndices.length;
-  const bdc = bdcMetrics;
-  const tdc = tdcMetrics;
+  const overallMetrics = {
+    kneeFlex: bdcMetrics.kneeFlex,
+    hip: bdcMetrics.hip,
+    torso: meanSteady('torso'),
+    shoulder: meanSteady('shoulder'),
+    elbow: meanSteady('elbow')
+  };
 
-  // Robust trimmed hip bounce (5th–95th percentile of raw un-damped hipY):
-  // preserves true 2x-cadence pelvic bounce while rejecting single-frame outlier spikes.
-  const sortedHipY = series.map((s) => s.hipY).sort((a, b) => a - b);
-  const trimIdx = sortedHipY.length >= 12 ? Math.max(1, Math.floor(sortedHipY.length * 0.05)) : 0;
-  const robustMinHipY = sortedHipY[trimIdx];
-  const robustMaxHipY = sortedHipY[sortedHipY.length - 1 - trimIdx];
-  const hipBouncePct = Math.round(Math.max(0, (robustMaxHipY - robustMinHipY) * 100) * 10) / 10;
+  // Phase 1.4: Foot pitch at Peak Extension + Ankling Delta
+  const pitchSamples = peakExtIndices
+    .map((idx) => series[idx]?.footPitchDownDeg)
+    .filter((v) => Number.isFinite(v));
+  const footPitchDownDeg = pitchSamples.length
+    ? round1(pitchSamples.reduce((a, b) => a + b, 0) / pitchSamples.length)
+    : null;
+
   const usedTrueFoot = series.some((s) => s.hasFoot);
-  const rawAnkleSpan = Math.max(0, maxAnkleAngle - minAnkleAngle);
-  const ankleRangeDeg = Math.round(Math.min(45, usedTrueFoot ? rawAnkleSpan : rawAnkleSpan * 0.45) * 10) / 10;
+  const steadyAnkleAngles = steadySlice.map((s) => s.ankleAngle);
+  const rawAnkleSpan = steadyAnkleAngles.length
+    ? Math.max(0, Math.max(...steadyAnkleAngles) - Math.min(...steadyAnkleAngles))
+    : Math.max(0, maxAnkleAngle - minAnkleAngle);
+  const ankleRangeDeg = round1(Math.min(45, usedTrueFoot ? rawAnkleSpan : rawAnkleSpan * 0.45));
 
-  // Dynamic clinical alerts
+  const kneeTg = dynTargets.kneeFlex;
+  const maskedHighSaddle = Boolean(
+    bdcMetrics.kneeFlex >= kneeTg.min &&
+    bdcMetrics.kneeFlex <= kneeTg.max &&
+    Number.isFinite(footPitchDownDeg) &&
+    footPitchDownDeg > 22
+  );
+  const hasHeelDrop = Boolean(Number.isFinite(footPitchDownDeg) && footPitchDownDeg < 0);
+
+  // Phase 2.2: Bike-Relative Hip Bounce in mm (cancels tripod shake using static handlebar wrist anchor)
+  const hasStaticAnchor = steadySlice.every((s) => Number.isFinite(s.wristYPx));
+  const wristMeanPx = hasStaticAnchor
+    ? steadySlice.reduce((a, s) => a + s.wristYPx, 0) / steadySlice.length
+    : 0;
+  const relHipPx = steadySlice.map((s) =>
+    hasStaticAnchor ? s.hipYPx - (s.wristYPx - wristMeanPx) : s.hipYPx
+  );
+  const sortedRelHipPx = relHipPx.slice().sort((a, b) => a - b);
+  const trimIdx = sortedRelHipPx.length >= 12 ? Math.max(1, Math.floor(sortedRelHipPx.length * 0.05)) : 0;
+  const hipBouncePx = Math.max(0, sortedRelHipPx[sortedRelHipPx.length - 1 - trimIdx] - sortedRelHipPx[trimIdx]);
+  const hipBounceMm = round1(hipBouncePx * mmPerPx);
+  const hipBouncePct = round1((hipBouncePx / Math.max(1, photoHeight)) * 100);
+  const hipBounceStatus = hipBounceMm > 18 ? 'adjust' : hipBounceMm > 10 ? 'borderline' : 'optimal';
+
+  const strokeCount = peakExtIndices.length;
+  const minTdcHip = dynTargets.hipClosedTdc?.min ?? 48;
+
+  // Dynamic clinical alerts (fully aligned with Phase 1–2 rules)
   const alerts = [];
-  if (bdc.kneeFlex < 30) {
+  if (bdcMetrics.kneeFlex < kneeTg.min) {
     alerts.push({
       code: 'DYN_KNEE_TOO_STRAIGHT',
       severity: 'adjust',
-      title: `Dynamic BDC knee too straight (${bdc.kneeFlex.toFixed(0)}° < 30° target)`,
-      detail: 'Under real pedaling load, knee flexion below 30° overstretches hamstrings and causes pelvic rocking. Lower saddle 5–10 mm.',
+      title: `Peak leg extension too straight (${roundInt(bdcMetrics.kneeFlex)}° ± 2° < ${kneeTg.min}° target)`,
+      detail: `Averaged across ${strokeCount} steady revolutions, over-extending strains hamstrings and drives pelvic rocking. Lower saddle in 3–5 mm stages.`,
       painId: 'knee_back'
     });
-  } else if (bdc.kneeFlex > 40) {
+  } else if (bdcMetrics.kneeFlex > kneeTg.max) {
     alerts.push({
       code: 'DYN_KNEE_TOO_BENT',
       severity: 'adjust',
-      title: `Dynamic BDC knee too flexed (${bdc.kneeFlex.toFixed(0)}° > 40° target)`,
-      detail: 'Excessive knee bend under load increases patellofemoral compression. Raise saddle 5–10 mm.',
+      title: `Peak leg extension too flexed (${roundInt(bdcMetrics.kneeFlex)}° ± 2° > ${kneeTg.max}° target)`,
+      detail: `Averaged across ${strokeCount} steady revolutions, excessive knee bend raises patellar stress. Raise saddle in 3–5 mm stages.`,
       painId: 'knee_front'
+    });
+  } else if (maskedHighSaddle) {
+    alerts.push({
+      code: 'DYN_MASKED_HIGH_SADDLE',
+      severity: 'borderline',
+      title: `Possible High Saddle — Toe-Down Compensation (${roundInt(footPitchDownDeg)}° > 22°)`,
+      detail: `Peak knee extension (${roundInt(bdcMetrics.kneeFlex)}°) looks green only because you are pointing your toes down at the bottom of the stroke. Test lowering saddle 3–5 mm.`,
+      painId: 'foot_achilles'
     });
   }
 
-  if (kopsStatus === 'forward') {
+  if (hasHeelDrop) {
     alerts.push({
-      code: 'DYN_KOPS_FORWARD',
+      code: 'DYN_HEEL_DROP',
       severity: 'borderline',
-      title: `3 o'clock KOPS: Knee ahead of pedal spindle (+${kopsOffsetPct.toFixed(1)}%)`,
-      detail: 'Forward knee tracking increases front-knee shear & hand weight. Slide saddle rearward 5–8 mm (and re-check saddle height).',
-      painId: 'knee_front'
-    });
-  } else if (kopsStatus === 'behind') {
-    alerts.push({
-      code: 'DYN_KOPS_BEHIND',
-      severity: 'borderline',
-      title: `3 o'clock KOPS: Knee behind pedal spindle (${kopsOffsetPct.toFixed(1)}%)`,
-      detail: 'Saddle may be set too far back, stretching reach & hamstrings. Slide saddle forward 5 mm if comfortable.',
-      painId: 'knee_back'
+      title: `Heel Drop at Peak Extension (${roundInt(footPitchDownDeg)}° < 0°)`,
+      detail: 'Heel drops below horizontal near peak extension — check for a slightly low saddle, tight calves, or midfoot cleat preference.',
+      painId: 'foot_achilles'
     });
   }
 
-  if (tdc.hip < 46) {
+  if (ankleRangeDeg > 20) {
+    alerts.push({
+      code: 'DYN_EXCESS_ANKLING',
+      severity: 'borderline',
+      title: `Unstable Ankle / Excessive Ankling (${roundInt(ankleRangeDeg)}° delta > 20°)`,
+      detail: 'Large ankle rocking over-works calves and Achilles. Shift cleats 3–5 mm rearward and re-verify saddle height.',
+      painId: 'foot_achilles'
+    });
+  }
+
+  if (tdcMetrics.hip < minTdcHip) {
     alerts.push({
       code: 'DYN_HIP_IMPINGEMENT',
       severity: 'borderline',
-      title: `Tight hip closure at TDC (${tdc.hip.toFixed(0)}° < 46°)`,
-      detail: 'Closed hip angle at the top of the stroke can cause hip-flexor pinching or lumbar rounding. Raise bars or consider shorter cranks.',
+      title: `Tight Min Closed Hip Angle at Top of Stroke (${roundInt(tdcMetrics.hip)}° < ${minTdcHip}°)`,
+      detail: 'Closed hip angle across the top arc (330°–30°) causes hip-flexor pinching or lumbar rounding. Raise bars or consider shorter cranks.',
       painId: 'low_back'
     });
   }
 
-  if (hipBouncePct > 3.2) {
+  if (hipBounceMm > 10) {
     alerts.push({
       code: 'DYN_HIP_BOUNCE',
-      severity: 'adjust',
-      title: `Pelvic / hip rocking detected (${hipBouncePct.toFixed(1)}% vertical bounce)`,
-      detail: 'Your hips are bouncing vertically across the pedal stroke — the classic dynamic sign of a saddle set slightly too high. Lower saddle 3–6 mm.',
+      severity: hipBounceMm > 18 ? 'adjust' : 'borderline',
+      title: `Bike-Relative Hip Bounce: ${Math.round(hipBounceMm)} mm (${hipBounceMm > 18 ? '> 18 mm Red' : '10–18 mm Amber'})`,
+      detail: 'Vertical pelvic rocking relative to the bike is the classic sign of a saddle slightly too high. Lower saddle 3–5 mm and re-film.',
       painId: 'saddle_area'
     });
   }
 
-  if (ankleRangeDeg > 25) {
+  if (kopsOutlier && Number.isFinite(kopsOffsetMm)) {
     alerts.push({
-      code: 'DYN_EXCESS_ANKLING',
+      code: 'DYN_KOPS_OUTLIER',
       severity: 'borderline',
-      title: `Excessive ankling (${ankleRangeDeg.toFixed(0)}° range)`,
-      detail: 'Large ankle rocking over-works the calf and Achilles tendon. Move cleats 3–5 mm rearward and verify saddle height.',
-      painId: 'foot_achilles'
+      title: `Knee-to-Spindle Offset Outlier (${kopsOffsetMm > 0 ? '+' : ''}${kopsOffsetMm} mm — Informational)`,
+      detail: 'Run the Hands-Off Balance Test before moving your saddle; remember every 10 mm fore-aft shift changes effective saddle height ~3 mm.',
+      painId: kopsOffsetMm > 0 ? 'knee_front' : 'knee_back'
     });
   }
 
@@ -963,14 +1649,23 @@ export function computeDynamicSummary(
     frameCount: series.length,
     strokeCount,
     cadenceRpm,
+    mmPerPx,
+    kopsOffsetMm,
     kopsOffsetPct,
+    kopsOutlier,
     kopsStatus,
     threeOclockIndex,
     bdcIndex,
     tdcIndex,
+    overallMetrics,
     bdcMetrics,
     tdcMetrics,
+    footPitchDownDeg,
+    maskedHighSaddle,
+    hasHeelDrop,
+    hipBounceMm,
     hipBouncePct,
+    hipBounceStatus,
     ankleRangeDeg,
     usedTrueFoot,
     alerts,

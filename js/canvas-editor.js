@@ -9,8 +9,8 @@
  * - Side-by-side & Ghost Skeleton Overlay renderers for Before/After comparison
  */
 
-import { BIKE_PROFILES, LANDMARK_META, LANDMARK_ORDER } from './kb.js';
-import { computeMetrics, evaluateStatus } from './biomechanics.js';
+import { BIKE_PROFILES, LANDMARK_META, LANDMARK_ORDER } from './kb.js?v=24';
+import { computeMetrics, evaluateStatus } from './biomechanics.js?v=24';
 
 const SKELETON_SEGMENTS = [
   ['ankle', 'knee'],
@@ -164,6 +164,10 @@ export function createCanvasEditor(canvas, callbacks = {}) {
   let drawRect = { x: 0, y: 0, w: 1, h: 1 };
   let undoStack = [];
   let dragStartSnapshot = null;
+  let calibration = null;
+  let calMode = null;
+  let calPendingPoints = [];
+  let calCompleteCb = null;
 
   function cloneLandmarks(src) {
     const out = {};
@@ -242,7 +246,7 @@ export function createCanvasEditor(canvas, callbacks = {}) {
       P[k] = normToCanvas(landmarks[k]);
     }
 
-    const metrics = computeMetrics(landmarks, photoWidth, photoHeight, facingRight);
+    const metrics = computeMetrics(landmarks, photoWidth, photoHeight, facingRight, calibration);
     const profile = BIKE_PROFILES[bikeType] || BIKE_PROFILES.road_endurance;
     const targets = profile.targets;
 
@@ -436,6 +440,62 @@ export function createCanvasEditor(canvas, callbacks = {}) {
       ctx.fillText(label, lx, ly + loupeR + 3);
       ctx.textAlign = 'left';
     }
+
+    // Bike-Plane Calibration overlay (Axle-to-Axle auto-level + scale, or Crank scale)
+    if (calibration && calibration.p1 && calibration.p2) {
+      const c1 = normToCanvas(calibration.p1);
+      const c2 = normToCanvas(calibration.p2);
+      ctx.save();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([7, 4]);
+      ctx.beginPath();
+      ctx.moveTo(c1.x, c1.y);
+      ctx.lineTo(c2.x, c2.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      for (const [pt, tag] of [
+        [c1, calibration.mode === 'crank' ? 'BB' : 'Axle 1'],
+        [c2, calibration.mode === 'crank' ? 'Pedal' : 'Axle 2']
+      ]) {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 7, 0, Math.PI * 2);
+        ctx.fillStyle = '#0ea5e9';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+        ctx.font = 'bold 10px ui-monospace, monospace';
+        ctx.fillStyle = '#e0f2fe';
+        ctx.fillText(tag, pt.x + 10, pt.y - 6);
+      }
+      const midX = (c1.x + c2.x) / 2;
+      const midY = (c1.y + c2.y) / 2 - 12;
+      const calLabel = calibration.hasAutoLevel
+        ? `Leveled ${calibration.tiltDeg > 0 ? '+' : ''}${calibration.tiltDeg.toFixed(1)}° · ${calibration.mmPerPx.toFixed(2)} mm/px`
+        : `Scale ${calibration.mmPerPx.toFixed(2)} mm/px`;
+      ctx.font = 'bold 11px ui-monospace, monospace';
+      const tw = ctx.measureText(calLabel).width + 14;
+      ctx.fillStyle = 'rgba(10, 14, 12, 0.86)';
+      drawRoundedRect(ctx, midX - tw / 2, midY - 12, tw, 20, 6);
+      ctx.fill();
+      ctx.fillStyle = '#7dd3fc';
+      ctx.textAlign = 'center';
+      ctx.fillText(calLabel, midX, midY + 2);
+      ctx.textAlign = 'left';
+      ctx.restore();
+    } else if (calPendingPoints.length === 1) {
+      const c1 = normToCanvas(calPendingPoints[0]);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(c1.x, c1.y, 8, 0, Math.PI * 2);
+      ctx.fillStyle = '#0ea5e9';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   function pointerCoords(e) {
@@ -449,6 +509,25 @@ export function createCanvasEditor(canvas, callbacks = {}) {
   function handlePointerDown(e) {
     if (!image || !landmarks) return;
     const { px, py } = pointerCoords(e);
+
+    if (calMode) {
+      e.preventDefault();
+      const norm = canvasToNorm(px, py);
+      calPendingPoints.push(norm);
+      if (calPendingPoints.length >= 2) {
+        const [p1, p2] = calPendingPoints;
+        const doneCb = calCompleteCb;
+        const modeUsed = calMode;
+        calMode = null;
+        calPendingPoints = [];
+        calCompleteCb = null;
+        canvas.style.cursor = '';
+        if (doneCb) doneCb({ p1, p2, mode: modeUsed });
+      }
+      render();
+      return;
+    }
+
     let bestKey = null;
     let bestDist = 36;
     for (const k of LANDMARK_ORDER) {
@@ -519,11 +598,30 @@ export function createCanvasEditor(canvas, callbacks = {}) {
       if (opts.landmarks !== undefined) landmarks = opts.landmarks;
       if (opts.bikeType !== undefined) bikeType = opts.bikeType;
       if (opts.facingRight !== undefined) facingRight = opts.facingRight;
+      if (opts.calibration !== undefined) calibration = opts.calibration;
       if (opts.clearUndo) {
         undoStack = [];
         if (callbacks.onUndoStateChange) callbacks.onUndoStateChange(false);
       }
       resize();
+      render();
+    },
+    startCalibration(mode, onComplete) {
+      calMode = mode === 'crank' ? 'crank' : 'axles';
+      calPendingPoints = [];
+      calCompleteCb = onComplete;
+      canvas.style.cursor = 'crosshair';
+      render();
+    },
+    cancelCalibration() {
+      calMode = null;
+      calPendingPoints = [];
+      calCompleteCb = null;
+      canvas.style.cursor = '';
+      render();
+    },
+    setCalibration(cal) {
+      calibration = cal || null;
       render();
     },
     setSelectedPin(key) {

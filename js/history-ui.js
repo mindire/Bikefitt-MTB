@@ -11,14 +11,14 @@
  * - Versioned JSON Backup Export & Import (schema-validated)
  */
 
-import { BIKE_PROFILES, PAIN_BY_ID } from './kb.js';
-import { computeComparison, METRIC_KEYS } from './biomechanics.js';
+import { BIKE_PROFILES, PAIN_BY_ID } from './kb.js?v=24';
+import { computeComparison, METRIC_KEYS } from './biomechanics.js?v=24';
 import { createSampleBeforeAfterPair } from './demo-generator.js';
 import { formatCm, formatDeltaMm, formatMm } from './units.js';
 import {
   renderGhostOverlayCanvas,
   renderSessionSkeletonCanvas
-} from './canvas-editor.js';
+} from './canvas-editor.js?v=24';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -200,12 +200,23 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
         const prof = BIKE_PROFILES[bike.bikeType] || BIKE_PROFILES.road_endurance;
         const active = bike.id === selectedBikeId;
         const inseamText = bike.inseamCm ? ` · Inseam ${formatCm(bike.inseamCm, units)}` : '';
+        const mtbMetaParts = [];
+        if (bike.suspensionType === 'full_suspension') {
+          const trav = bike.rearTravelMm ? ` ${formatMm(bike.rearTravelMm, units)}` : '';
+          const sag = bike.sagPercent ? ` @ ${bike.sagPercent}% sag` : '';
+          mtbMetaParts.push(`Full-Sus${trav}${sag}`);
+        } else if (bike.suspensionType === 'hardtail') {
+          mtbMetaParts.push('Hardtail');
+        }
+        if (bike.crankLengthMm) mtbMetaParts.push(`${bike.crankLengthMm}mm crank`);
+        if (bike.dropperPost) mtbMetaParts.push('Dropper');
+        const metaLine = mtbMetaParts.length ? ` · ${mtbMetaParts.join(' · ')}` : '';
         return `
           <div class="vf-bike-card ${active ? 'active' : ''}" data-bike-id="${escapeHtml(bike.id)}">
             <div class="vf-row-between">
               <div class="vf-truncate">
                 <div class="vf-card-title vf-truncate">${escapeHtml(bike.name)}</div>
-                <div class="vf-card-subtitle">${escapeHtml(prof.name)} · ${count} session${count === 1 ? '' : 's'}${escapeHtml(inseamText)}</div>
+                <div class="vf-card-subtitle">${escapeHtml(prof.name)} · ${count} session${count === 1 ? '' : 's'}${escapeHtml(inseamText)}${escapeHtml(metaLine)}</div>
               </div>
               <div class="vf-row">
                 ${active ? '<span class="vf-badge vf-badge--accent">Selected</span>' : ''}
@@ -466,6 +477,22 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
     });
   }
 
+  const mtbFieldsWrap = document.getElementById('garage-mtb-fields');
+  const syncMtbFormVisibility = () => {
+    if (!mtbFieldsWrap || !els.newBikeType) return;
+    const isMtb = els.newBikeType.value === 'mtb_xc' || els.newBikeType.value === 'mtb_trail';
+    mtbFieldsWrap.classList.toggle('vf-hidden', !isMtb);
+    const sagInput = document.getElementById('garage-bike-sag');
+    if (sagInput && isMtb && !sagInput.dataset.touched) {
+      sagInput.value = els.newBikeType.value === 'mtb_xc' ? '22' : '28';
+    }
+  };
+  if (els.newBikeType) {
+    els.newBikeType.addEventListener('change', syncMtbFormVisibility);
+  }
+  const sagEl = document.getElementById('garage-bike-sag');
+  if (sagEl) sagEl.addEventListener('input', () => { sagEl.dataset.touched = 'true'; });
+
   if (els.confirmAddBikeBtn) {
     els.confirmAddBikeBtn.addEventListener('click', async () => {
       const name = (els.newBikeName.value || '').trim();
@@ -474,8 +501,22 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
         if (onToast) onToast('Enter a bike name first.', 'warning');
         return;
       }
+      const isMtb = bikeType === 'mtb_xc' || bikeType === 'mtb_trail';
+      const payload = { name, bikeType };
+      const crankVal = parseFloat(document.getElementById('garage-bike-crank')?.value || '');
+      if (Number.isFinite(crankVal) && crankVal >= 150) payload.crankLengthMm = crankVal;
+      if (isMtb) {
+        const susp = document.getElementById('garage-bike-suspension')?.value;
+        if (susp === 'hardtail' || susp === 'full_suspension') payload.suspensionType = susp;
+        const trav = parseFloat(document.getElementById('garage-bike-travel')?.value || '');
+        if (Number.isFinite(trav) && trav > 0) payload.rearTravelMm = trav;
+        const sag = parseFloat(document.getElementById('garage-bike-sag')?.value || '');
+        if (Number.isFinite(sag) && sag >= 0) payload.sagPercent = sag;
+        const dropper = document.getElementById('garage-bike-dropper');
+        if (dropper) payload.dropperPost = Boolean(dropper.checked);
+      }
       try {
-        const saved = await storage.saveBike({ name, bikeType });
+        const saved = await storage.saveBike(payload);
         storage.savePreferences({ activeBikeId: saved.id });
         addBikeFormOpen = false;
         els.addBikeForm.classList.add('vf-hidden');

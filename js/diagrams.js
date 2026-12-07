@@ -1,13 +1,13 @@
 /**
- * VeloFit v3.7 — Interactive Full-Body Pain Map + Dedicated Close-Up Illustrations
+ * VeloFit v5.0 — Interactive Full-Body Pain Map + Dedicated Close-Up Illustrations
  */
 
 export function renderPaintersTapeSvg() {
   return `
     <div style="position:relative;border-radius:12px;overflow:hidden;border:1px solid var(--color-border);background:#0f1412;">
-      <img src="./images/cyclist-tape-guide.jpg" alt="Painter's tape placement on 6 cycling joints" style="width:100%;height:auto;display:block;" />
-      <div style="padding:0.45rem 0.7rem;font-size:0.75rem;color:var(--color-text-muted);background:var(--color-surface-subtle);text-align:center;">
-        Yellow tape dots: Shoulder · Elbow · Wrist · Hip Bone · Outer Knee · Outer Ankle
+      <img src="./images/cyclist-tape-guide.jpg" alt="Painter's tape placement on cycling joints" style="width:100%;height:auto;display:block;" />
+      <div style="padding:0.5rem 0.7rem;font-size:0.75rem;color:var(--color-text-muted);background:var(--color-surface-subtle);text-align:center;line-height:1.4;">
+        <strong>4 Key Lower-Body Dots:</strong> Greater Trochanter (side hip pivot, ~10 cm below waistband) · Outer Knee · Outer Ankle · <strong>5th Metatarsal</strong> (ball of foot over pedal axle)
       </div>
     </div>
   `;
@@ -60,15 +60,15 @@ export function renderInteractivePainMap(selectedPainId = 'knee_front') {
 
 // Dedicated close-up images + exact hotspot coordinates for each of the 9 pain zones
 const CLOSEUP_PAIN = {
-  knee_front:    { img: './images/closeup-knee.jpg',        x: 45.0, y: 45.0, tag: 'Front of Knee (Patella)',      angle: 'Target: 30°–40° Dynamic Knee (27°–35° Static)' },
-  knee_back:     { img: './images/closeup-knee.jpg',        x: 56.5, y: 47.0, tag: 'Back of Knee (Hamstring)',     angle: 'Target: 30°–40° Dynamic Knee (Avoid <25°)' },
-  knee_outside:  { img: './images/closeup-knee.jpg',        x: 52.0, y: 46.0, tag: 'Outside of Knee (IT Band)',    angle: 'Target: 30°–40° Dynamic Knee · 4.5°–6° Float' },
-  knee_inside:   { img: './images/closeup-knee.jpg',        x: 24.0, y: 24.0, tag: 'Inside of Knee (Medial)',      angle: 'Target: Neutral Cleat Alignment & Arch Support' },
-  low_back:      { img: './images/closeup-back-neck.jpg',   x: 70.0, y: 72.0, tag: 'Lower Back (Lumbar)',          angle: 'Target: 45°–55° Torso · <3.2% Hip Bounce' },
-  neck_shoulder: { img: './images/closeup-back-neck.jpg',   x: 47.0, y: 24.0, tag: 'Neck & Upper Shoulders',       angle: 'Target: 80°–90° Shoulder · 15°–25° Elbow' },
-  hands_wrists:  { img: './images/closeup-hands-wrist.jpg', x: 54.0, y: 55.0, tag: 'Hands & Wrists (Ulnar Nerve)', angle: 'Target: Level Saddle (0° to −1°) · 15°–25° Elbow' },
-  saddle_area:   { img: './images/closeup-saddle.jpg',      x: 45.0, y: 62.0, tag: 'Saddle / Sit-Bone Area',       angle: 'Target: 0° to −2° Saddle Tilt · No Hip Rocking' },
-  foot_achilles: { img: './images/closeup-foot-ankle.jpg',  x: 42.5, y: 63.0, tag: 'Foot & Achilles Tendon',       angle: 'Target: <25° Ankle Range · Rearward Cleats' }
+  knee_front:    { img: './images/closeup-knee.jpg',        x: 45.0, y: 45.0, tag: 'Front of Knee (Patella)',      angle: 'Target: 32°–40° Dynamic Knee (25°–35° Static) · TDC <115°' },
+  knee_back:     { img: './images/closeup-knee.jpg',        x: 56.5, y: 47.0, tag: 'Back of Knee (Hamstring)',     angle: 'Target: 32°–40° Dynamic Knee · Foot Pitch <22°' },
+  knee_outside:  { img: './images/closeup-knee.jpg',        x: 52.0, y: 46.0, tag: 'Outside of Knee (IT Band)',    angle: 'Target: 32°–40° Dynamic Knee · 4.5°–6° Float' },
+  knee_inside:   { img: './images/closeup-knee.jpg',        x: 24.0, y: 24.0, tag: 'Inside of Knee (Medial)',      angle: 'Target: Neutral Cleats · Arch Support · No Valgus' },
+  low_back:      { img: './images/closeup-back-neck.jpg',   x: 70.0, y: 72.0, tag: 'Lower Back (Lumbar)',          angle: 'Target: Hip Bounce <10 mm · TDC Hip ≥48° (≥50° MTB)' },
+  neck_shoulder: { img: './images/closeup-back-neck.jpg',   x: 47.0, y: 24.0, tag: 'Neck & Upper Shoulders',       angle: 'Target: 75°–90° Road / 68°–85° Trail Shoulder' },
+  hands_wrists:  { img: './images/closeup-hands-wrist.jpg', x: 54.0, y: 55.0, tag: 'Hands & Wrists (Ulnar Nerve)', angle: 'Check First: Level Saddle (0° to −1°) & Brake Lever Angle' },
+  saddle_area:   { img: './images/closeup-saddle.jpg',      x: 45.0, y: 62.0, tag: 'Saddle / Sit-Bone Area',       angle: 'Target: Hip Bounce <10 mm · Rear Rock <4° · Width +20–25 mm' },
+  foot_achilles: { img: './images/closeup-foot-ankle.jpg',  x: 42.5, y: 63.0, tag: 'Foot & Achilles Tendon',       angle: 'Target: Ankling Delta <20° · Foot Pitch 0°–22° · Rearward Cleats' }
 };
 
 export function renderPainZoneSvg(painId) {
@@ -93,9 +93,9 @@ const PIN_HOTSPOTS = {
   wrist:    { x: 65.5, y: 44.5, label: 'Outer Wrist (Ulnar Styloid)',          tip: 'Place pin on the small bony bump on the outside of your wrist while holding the hoods or grips.' },
   elbow:    { x: 58.8, y: 33.5, label: 'Outer Elbow (Lateral Epicondyle)',     tip: 'Place pin on the center pivot of your outer elbow joint—not on the forearm muscle.' },
   shoulder: { x: 55.6, y: 16.5, label: 'Shoulder Tip (Acromion)',              tip: 'Feel the bony ridge at the top-outer edge of your shoulder and place the pin right on its center.' },
-  hip:      { x: 40.6, y: 37.5, label: 'Hip Joint (Greater Trochanter)',       tip: 'Lift your leg slightly to feel the hard bony knob rotating on your outer upper thigh. Most important pin for saddle height!' },
+  hip:      { x: 40.6, y: 37.5, label: 'Greater Trochanter (Side Hip Joint)',  tip: 'Stand up, press fingertips into the side of your upper thigh ~10 cm below your waistband, and swing your leg forward/back. Tape the bony knob you feel rotating—NOT the top rim of your pelvis (iliac crest).' },
   knee:     { x: 48.8, y: 60.5, label: 'Outer Knee (Lateral Femoral Condyle)', tip: 'Place pin slightly behind the kneecap in the center of the outer knee joint hinge.' },
-  ankle:    { x: 42.4, y: 81.0, label: 'Outer Ankle (Lateral Malleolus)',      tip: 'Place pin directly on the prominent round bone on the outside of your ankle.' }
+  ankle:    { x: 42.4, y: 81.0, label: 'Outer Ankle (Lateral Malleolus)',      tip: 'Place pin directly on the prominent round bone on the outside of your ankle (and add a 4th tape dot on your 5th metatarsal / ball of foot over the pedal axle).' }
 };
 
 export function renderPinGuideSvg(pinKey) {

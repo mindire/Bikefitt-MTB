@@ -7,8 +7,8 @@
  * - Scrubbable 0.25x / 0.5x / 1x playback with live skeleton + BDC/TDC auto-jump + angle graph
  */
 
-import { LANDMARK_ORDER } from './kb.js';
-import { computeDynamicSummary } from './biomechanics.js?v=21';
+import { LANDMARK_ORDER, REAR_VIEW_CAVEAT } from './kb.js?v=24';
+import { computeDynamicSummary } from './biomechanics.js?v=24';
 import { SIDE_INDICES, mapPoseToVeloFitLandmarks } from './pose-postprocessor.js?v=21';
 
 const SKELETON_SEGS = [
@@ -182,15 +182,16 @@ export function finalizeSideViewClip(detections, width, height, fps, bikeType, {
       if (remapped && remapped.landmarks) mapped = remapped;
     }
 
+    const extraLandmarks = mapped.extraLandmarks ? { ...mapped.extraLandmarks } : null;
     const landmarks = enableTapeSnap
-      ? refineYellowTapeMarkers(mapped.landmarks, d.image)
+      ? refineYellowTapeMarkers(mapped.landmarks, d.image, extraLandmarks)
       : Object.fromEntries(Object.entries(mapped.landmarks).map(([k, v]) => [k, { ...v }]));
 
     return {
       timeSec: d.timeSec,
       image: d.image,
       landmarks,
-      extraLandmarks: mapped.extraLandmarks ? { ...mapped.extraLandmarks } : null,
+      extraLandmarks,
       facingRight: lockedFacing,
       _rawPose: Array.isArray(r.rawPose) ? r.rawPose : null
     };
@@ -305,58 +306,101 @@ export function finalizeSideViewClip(detections, width, height, fps, bikeType, {
 }
 
 /**
- * Optional High-Specificity Neon Yellow Painter's Tape Auto-Snap (opt-in only):
- * Uses strict bright highlighter-yellow thresholds so warm skin, wood floors, and beige walls never falsely trigger.
+ * Phase 2.2: High-Specificity HSV Yellow Painter's Tape Auto-Snap (H: 40°–70°, high S, adaptive V):
+ * Computes the intensity-weighted centroid in a tight search window around hip, knee, ankle,
+ * and optional 4th dot on the 5th metatarsal (foot). Excludes warm skin, wood floors, and beige walls.
  */
-export function refineYellowTapeMarkers(landmarks, canvasEl) {
+function rgbToHsv(r, g, b) {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+  let h = 0;
+  if (d > 1e-5) {
+    if (max === rn) h = 60 * (((gn - bn) / d) % 6);
+    else if (max === gn) h = 60 * ((bn - rn) / d + 2);
+    else h = 60 * ((rn - gn) / d + 4);
+    if (h < 0) h += 360;
+  }
+  const s = max > 1e-5 ? d / max : 0;
+  return { h, s, v: max };
+}
+
+function snapSingleTapePoint(pt, ctx, w, h, radius) {
+  if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return pt;
+  try {
+    const cx = Math.round(pt.x * w);
+    const cy = Math.round(pt.y * h);
+    const sx = Math.max(0, cx - radius);
+    const sy = Math.max(0, cy - radius);
+    const sw = Math.min(w - sx, radius * 2);
+    const sh = Math.min(h - sy, radius * 2);
+    if (sw < 4 || sh < 4) return { ...pt };
+
+    const data = ctx.getImageData(sx, sy, sw, sh).data;
+    // Compute local mean brightness for adaptive V threshold
+    let vSum = 0;
+    const totalPx = sw * sh;
+    for (let i = 0; i < data.length; i += 4) {
+      vSum += Math.max(data[i], data[i + 1], data[i + 2]) / 255;
+    }
+    const adaptiveMinV = Math.max(0.45, Math.min(0.72, (vSum / Math.max(1, totalPx)) + 0.14));
+
+    let wSumX = 0;
+    let wSumY = 0;
+    let weightTotal = 0;
+    let count = 0;
+    for (let py = 0; py < sh; py++) {
+      for (let px = 0; px < sw; px++) {
+        const idx = (py * sw + px) * 4;
+        const { h: hue, s: sat, v: val } = rgbToHsv(data[idx], data[idx + 1], data[idx + 2]);
+        // Neon/painter's yellow HSV band: H 40°–70°, high saturation, bright relative to neighborhood
+        if (hue >= 40 && hue <= 70 && sat >= 0.42 && val >= adaptiveMinV) {
+          const weight = sat * val;
+          wSumX += (sx + px) * weight;
+          wSumY += (sy + py) * weight;
+          weightTotal += weight;
+          count += 1;
+        }
+      }
+    }
+    if (count >= 12 && count <= totalPx * 0.30 && weightTotal > 0) {
+      return {
+        ...pt,
+        x: clamp01((wSumX / weightTotal) / w),
+        y: clamp01((wSumY / weightTotal) / h),
+        tapeLocked: true
+      };
+    }
+  } catch (_) {
+    // Ignore canvas readback restrictions
+  }
+  return { ...pt };
+}
+
+export function refineYellowTapeMarkers(landmarks, canvasEl, extraLandmarks = null) {
   if (!landmarks || !canvasEl || typeof canvasEl.getContext !== 'function') return landmarks;
   const w = canvasEl.width;
   const h = canvasEl.height;
   if (!w || !h) return landmarks;
   const ctx = canvasEl.getContext('2d', { willReadFrequently: true });
-  const radius = Math.max(10, Math.round(Math.min(w, h) * 0.025));
+  const radius = Math.max(10, Math.round(Math.min(w, h) * 0.026));
   const out = {};
 
   for (const k of LANDMARK_ORDER) {
     const pt = landmarks[k];
     if (!pt) continue;
-    out[k] = { ...pt };
-    if (k !== 'hip' && k !== 'knee' && k !== 'ankle') continue;
-    try {
-      const cx = Math.round(pt.x * w);
-      const cy = Math.round(pt.y * h);
-      const sx = Math.max(0, cx - radius);
-      const sy = Math.max(0, cy - radius);
-      const sw = Math.min(w - sx, radius * 2);
-      const sh = Math.min(h - sy, radius * 2);
-      if (sw < 4 || sh < 4) continue;
-
-      const data = ctx.getImageData(sx, sy, sw, sh).data;
-      let sumX = 0;
-      let sumY = 0;
-      let count = 0;
-      for (let py = 0; py < sh; py++) {
-        for (let px = 0; px < sw; px++) {
-          const idx = (py * sw + px) * 4;
-          const r = data[idx];
-          const g = data[idx + 1];
-          const b = data[idx + 2];
-          // Strict neon-yellow / highlighter chartreuse signature (excludes warm skin/wood/beige)
-          if (r > 210 && g > 205 && b < 85 && (r - b) > 130 && (g - b) > 125 && Math.abs(r - g) < 45) {
-            sumX += sx + px;
-            sumY += sy + py;
-            count += 1;
-          }
-        }
-      }
-      if (count >= 16 && count <= sw * sh * 0.30) {
-        out[k].x = clamp01((sumX / count) / w);
-        out[k].y = clamp01((sumY / count) / h);
-        out[k].tapeLocked = true;
-      }
-    } catch (_) {
-      // Ignore canvas readback restrictions
+    if (k === 'hip' || k === 'knee' || k === 'ankle') {
+      out[k] = snapSingleTapePoint(pt, ctx, w, h, radius);
+    } else {
+      out[k] = { ...pt };
     }
+  }
+  // Optional 4th tape dot refinement on 5th Metatarsal (foot) when extraLandmarks provided
+  if (extraLandmarks && extraLandmarks.foot) {
+    extraLandmarks.foot = snapSingleTapePoint(extraLandmarks.foot, ctx, w, h, radius);
   }
   return out;
 }
@@ -366,7 +410,7 @@ export function refineYellowTapeMarkers(landmarks, canvasEl) {
  * directly through poseService using crisp per-frame IMAGE inference + clip-global side lock.
  */
 export async function analyzeCapturedFrames(rawFrames, width, height, poseService, {
-  fps = 10,
+  fps = 15,
   bikeType = 'indoor_trainer',
   enableTapeSnap = false,
   onProgress
@@ -391,15 +435,21 @@ export async function analyzeCapturedFrames(rawFrames, width, height, poseServic
 }
 
 /**
- * 5-Second Rear-View Analyzer:
- * Measures true Lateral Pelvic Drop (hip tilt left/right) and Left/Right Knee Tracking
- * (Valgus inward collapse vs Varus outward flare) from MediaPipe 33-point raw poses.
+ * Phase 4.1: Quantified 5-Second Rear-View Alignment Analyzer
+ * - Pelvic Rocking Angle peak-to-peak (< 4° Green, 4°–7° Amber, > 7° Red)
+ * - Left & Right Knee Lateral Tracking Excursion in mm relative to ankle vertical line
+ *   (distinguishing inward Valgus collapse at TDC from outward Varus flare)
+ * - Includes mandatory 2D rear-view clinical caveat banner
  */
-export async function analyzeRearViewFrames(rawFrames, poseService, { fps = 10, onProgress } = {}) {
+export async function analyzeRearViewFrames(rawFrames, poseService, { fps = 12, onProgress } = {}) {
   const hipTilts = [];
-  const leftKneeDevs = [];
-  const rightKneeDevs = [];
+  const leftKneeMmSamples = [];
+  const rightKneeMmSamples = [];
+  const leftKneePctSamples = [];
+  const rightKneePctSamples = [];
   const total = rawFrames.length;
+  // Physiological bi-trochanteric hip width ~320 mm provides realistic rear-view mm scaling
+  const REF_HIP_WIDTH_MM = 320;
 
   for (let i = 0; i < total; i++) {
     const rf = rawFrames[i];
@@ -409,22 +459,23 @@ export async function analyzeRearViewFrames(rawFrames, poseService, { fps = 10, 
       const lHip = pose[23], rHip = pose[24];
       const lKnee = pose[25], rKnee = pose[26];
       const lAnkle = pose[27], rAnkle = pose[28];
-      if (lHip && rHip && Math.abs(rHip.x - lHip.x) > 0.03) {
-        const tiltDeg = Math.atan2(rHip.y - lHip.y, Math.abs(rHip.x - lHip.x)) * (180 / Math.PI);
+      const hipSpan = lHip && rHip ? Math.abs(rHip.x - lHip.x) : 0;
+      if (lHip && rHip && hipSpan > 0.03) {
+        const tiltDeg = Math.atan2(rHip.y - lHip.y, hipSpan) * (180 / Math.PI);
         hipTilts.push(tiltDeg);
 
-        const hipSpan = Math.abs(rHip.x - lHip.x);
+        const mmPerNormX = REF_HIP_WIDTH_MM / hipSpan;
         const midX = (lHip.x + rHip.x) / 2;
-        // Positive = inward collapse (valgus toward bike frame); Negative = outward flare (varus)
+        // Positive = inward collapse toward frame (Valgus); Negative = outward bow (Varus)
         if (lKnee && lAnkle) {
-          const lineX = (lHip.x + lAnkle.x) / 2;
-          const inward = (lKnee.x - lineX) * (midX > lHip.x ? 1 : -1);
-          leftKneeDevs.push((inward / hipSpan) * 100);
+          const inwardNorm = (lKnee.x - lAnkle.x) * (midX > lHip.x ? 1 : -1);
+          leftKneeMmSamples.push(inwardNorm * mmPerNormX);
+          leftKneePctSamples.push((inwardNorm / hipSpan) * 100);
         }
         if (rKnee && rAnkle) {
-          const lineX = (rHip.x + rAnkle.x) / 2;
-          const inward = (rKnee.x - lineX) * (midX < rHip.x ? -1 : 1);
-          rightKneeDevs.push((inward / hipSpan) * 100);
+          const inwardNorm = (rKnee.x - rAnkle.x) * (midX < rHip.x ? -1 : 1);
+          rightKneeMmSamples.push(inwardNorm * mmPerNormX);
+          rightKneePctSamples.push((inwardNorm / hipSpan) * 100);
         }
       }
     }
@@ -435,58 +486,74 @@ export async function analyzeRearViewFrames(rawFrames, poseService, { fps = 10, 
     throw new Error('Could not detect hips and knees from behind. Film directly behind the saddle with both legs visible.');
   }
 
-  const maxTilt = Math.max(...hipTilts);
-  const minTilt = Math.min(...hipTilts);
-  const pelvicDropDeg = Math.round((maxTilt - minTilt) * 10) / 10;
+  // Trimmed peak-to-peak pelvic rock to filter single-frame glitches
+  const sortedTilts = hipTilts.slice().sort((a, b) => a - b);
+  const trim = sortedTilts.length >= 12 ? 1 : 0;
+  const pelvicDropDeg = Math.round((sortedTilts[sortedTilts.length - 1 - trim] - sortedTilts[trim]) * 10) / 10;
+  const pelvicSeverity = pelvicDropDeg > 7 ? 'adjust' : pelvicDropDeg >= 4 ? 'borderline' : 'optimal';
+
   const avgArr = (arr) => (arr.length ? Math.round((arr.reduce((a, b) => a + b, 0) / arr.length) * 10) / 10 : 0);
-  const leftValgusPct = avgArr(leftKneeDevs);
-  const rightValgusPct = avgArr(rightKneeDevs);
+  const leftKneeMm = Math.round(avgArr(leftKneeMmSamples));
+  const rightKneeMm = Math.round(avgArr(rightKneeMmSamples));
+  const leftValgusPct = avgArr(leftKneePctSamples);
+  const rightValgusPct = avgArr(rightKneePctSamples);
 
   const findings = [];
-  if (pelvicDropDeg > 5.5) {
+  if (pelvicDropDeg > 7) {
     findings.push({
       severity: 'adjust',
-      title: `Excessive Lateral Pelvic Drop (${pelvicDropDeg.toFixed(1)}° rock)`,
-      detail: 'Your hips are dropping side-to-side at the bottom of the stroke — classic sign of a saddle 4–8 mm too high (causes lower back pain & saddle sores).',
+      title: `High Lateral Pelvic Rocking (${pelvicDropDeg.toFixed(1)}° > 7° Red)`,
+      detail: 'Hips rock noticeably side-to-side across the stroke — strong sign of a saddle 4–8 mm too high (drives lumbar strain & saddle sores). Lower in 3–5 mm stages.',
       painId: 'saddle_area'
+    });
+  } else if (pelvicDropDeg >= 4) {
+    findings.push({
+      severity: 'borderline',
+      title: `Borderline Pelvic Rocking (${pelvicDropDeg.toFixed(1)}° · 4°–7° Amber)`,
+      detail: 'Mild hip drop detected. Test lowering saddle 3 mm and re-check alongside side-view peak extension.',
+      painId: 'low_back'
     });
   } else {
     findings.push({
       severity: 'optimal',
-      title: `Stable Pelvis (${pelvicDropDeg.toFixed(1)}° lateral rock)`,
-      detail: 'Pelvic drop is under 5.5° — hips stay steady and level on the saddle.'
+      title: `Stable Pelvis (${pelvicDropDeg.toFixed(1)}° < 4° Green)`,
+      detail: 'Pelvic rocking stays under 4° — hips remain level and stable on the saddle.'
     });
   }
 
-  const maxValgus = Math.max(leftValgusPct, rightValgusPct);
-  const minValgus = Math.min(leftValgusPct, rightValgusPct);
-  if (maxValgus > 14) {
+  const maxInwardMm = Math.max(leftKneeMm, rightKneeMm);
+  const maxOutwardMm = Math.min(leftKneeMm, rightKneeMm);
+  if (maxInwardMm > 18) {
     findings.push({
       severity: 'borderline',
-      title: `Inward Knee Collapse / Valgus (+${maxValgus.toFixed(0)}%)`,
-      detail: 'Knee dives inward toward the top tube during the downstroke. Add arch-support insoles, check cleat rotation, and ensure shoes have solid midfoot support.',
+      title: `Inward Knee Collapse / Valgus (+${maxInwardMm} mm toward frame)`,
+      detail: 'Knee dives inward relative to the ankle plumb line (often peaking near TDC). Check arch-support insoles, narrow Q-factor, cleat rotation, and hip mobility.',
       painId: 'knee_inside'
     });
-  } else if (minValgus < -16) {
+  } else if (maxOutwardMm < -18) {
     findings.push({
       severity: 'borderline',
-      title: `Outward Knee Flare / Varus (${minValgus.toFixed(0)}%)`,
-      detail: 'Knee tracks outward away from the frame. Consider +2 mm pedal spacers (wider Q-factor) or check cleat float and hip mobility.',
+      title: `Outward Knee Bow / Varus (${maxOutwardMm} mm away from frame)`,
+      detail: 'Knee tracks outward outside the ankle line. Check for tight TDC hip impingement (raise bars / shorter cranks), wide cleat stance, or +2 mm pedal spacers.',
       painId: 'knee_outside'
     });
   } else {
     findings.push({
       severity: 'optimal',
-      title: 'Clean Vertical Knee Tracking',
-      detail: 'Both knees track cleanly over the pedal spindle without excessive inward collapse or outward flare.'
+      title: 'Clean Vertical Knee Tracking (Within ±18 mm)',
+      detail: 'Both knees track cleanly over the ankle vertical line without excessive inward valgus collapse or outward varus bow.'
     });
   }
 
   return {
     frameCount: hipTilts.length,
     pelvicDropDeg,
+    pelvicSeverity,
+    leftKneeMm,
+    rightKneeMm,
     leftValgusPct,
     rightValgusPct,
+    caveat: REAR_VIEW_CAVEAT,
     findings
   };
 }

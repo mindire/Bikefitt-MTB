@@ -126,6 +126,26 @@
             </details>
           </div>
 
+          <!-- Full-Suspension Sag Pre-Capture Warning (shown for full-suspension MTB bikes) -->
+          <div id="mtb-sag-banner" class="vf-pain-adj-card vf-hidden" style="border-left:4px solid var(--color-warning);">
+            <strong>Full-Suspension Sag Reminder</strong>
+            <div class="vf-card-subtitle">Film with rear shock <strong>OPEN at riding sag</strong> (not locked out), or note that steep climbs will slacken effective seat angle by ~1°–2° under sag.</div>
+          </div>
+
+          <!-- Optional MTB Seated vs Standing Attack Position Toggle (MTB disciplines only) -->
+          <div id="mtb-posture-switch" class="vf-mode-switch vf-hidden" role="tablist" aria-label="MTB riding posture">
+            <button id="mtb-posture-seated" type="button" class="vf-mode-tab active" aria-selected="true">
+              Seated Pedaling
+            </button>
+            <button id="mtb-posture-attack" type="button" class="vf-mode-tab" aria-selected="false">
+              Standing Attack Position (Static Photo)
+            </button>
+          </div>
+          <div id="mtb-attack-cue" class="vf-pain-adj-card vf-hidden" style="border-left:4px solid var(--color-accent);">
+            <strong>MTB Attack Position Capture Cue</strong>
+            <div class="vf-card-subtitle">Dropper post down, pedals level (3 &amp; 9 o'clock), heels slightly dropped, standing centered on the bike. Evaluates Hip-to-BB offset, active elbow/knee bend, and brake-lever wrist alignment.</div>
+          </div>
+
           <!-- Clean Video vs Photo Mode Switcher -->
           <div class="vf-mode-switch" role="tablist" aria-label="Capture mode">
             <button id="mode-tab-video" type="button" class="vf-mode-tab active" aria-selected="true">
@@ -141,7 +161,7 @@
             <div class="vf-row-between vf-wrap">
               <div>
                 <h2 class="vf-card-title">Dynamic Video (5–10s Pedaling)</h2>
-                <p class="vf-card-subtitle">Tracks BDC/TDC knee (30°–40°), 3 o'clock KOPS, true ankle angle, cadence &amp; hip bounce.</p>
+                <p class="vf-card-subtitle">Measures steady peak leg extension, TDC hip clearance, masked toe-down, ankling delta &amp; bike-relative hip bounce (mm).</p>
               </div>
               <span class="vf-badge vf-badge--success">Best Accuracy</span>
             </div>
@@ -190,15 +210,15 @@
               </label>
               <label class="vf-row" style="gap:0.4rem;font-size:0.76rem;cursor:pointer;color:var(--color-text-muted);">
                 <input id="ai-tape-toggle" type="checkbox" />
-                <span>Yellow tape snap</span>
+                <span>HSV Yellow tape snap (4 dots)</span>
               </label>
             </div>
 
-            <!-- Optional 5s Rear-View Check (Pelvic Drop & Knee Tracking) -->
+            <!-- Optional 5s Rear-View Check (Pelvic Rocking & Knee Lateral Tracking mm) -->
             <div class="vf-timer-cta">
               <div>
                 <strong style="font-size:0.8rem;">Optional 5s Rear-View Check</strong>
-                <div class="vf-card-subtitle">Checks lateral pelvic drop &amp; knee wobble from behind</div>
+                <div class="vf-card-subtitle">Quantifies pelvic rocking (&lt;4° / 4–7° / &gt;7°) &amp; Valgus/Varus knee tracking (mm). Tape PSIS, back of knees, Achilles &amp; seatpost.</div>
               </div>
               <div class="vf-row vf-wrap">
                 <button id="open-rear-timer-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">
@@ -314,12 +334,42 @@
               <button id="toggle-facing-btn" data-testid="toggle-facing-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">
                 Facing: Right →
               </button>
+              <button id="cal-axles-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" title="Click Rear Axle then Front Axle to auto-level sloped floors & calibrate mm/px">
+                Calibrate Axles (Level + Scale)
+              </button>
+              <button id="cal-crank-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" title="Click Bottom Bracket then Pedal Spindle to calibrate mm/px from crank length">
+                Calibrate Crank
+              </button>
+              <button id="cal-clear-btn" type="button" class="vf-btn vf-btn--ghost vf-btn--sm vf-hidden">
+                Clear Cal
+              </button>
               <button id="undo-pin-btn" data-testid="undo-pin-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" disabled>
                 Undo
               </button>
               <button id="reset-pins-btn" data-testid="reset-pins-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">
                 Reset Pins
               </button>
+            </div>
+
+            <!-- Bike-Plane Calibration Reference Strip -->
+            <div id="cal-bar" class="vf-row-between vf-wrap" style="padding:0.45rem 0.65rem;border-radius:10px;background:var(--color-surface-subtle);border:1px solid var(--color-border);font-size:0.76rem;">
+              <span id="cal-status-text" class="vf-card-subtitle">Optional: tap <strong>Calibrate Axles</strong> (Rear → Front Axle) to auto-level floor tilt &amp; measure true mm.</span>
+              <div class="vf-row vf-wrap" style="gap:0.45rem;">
+                <label class="vf-row" style="gap:0.3rem;">
+                  <span class="vf-card-subtitle">Wheelbase</span>
+                  <input id="cal-wheelbase-input" type="number" step="5" min="850" max="1400" value="1005" class="vf-input vf-mono vf-tabular" style="width:4.8rem;min-height:30px;padding:0.2rem 0.4rem;font-size:0.76rem;" />
+                  <span class="vf-card-subtitle">mm</span>
+                </label>
+                <label class="vf-row" style="gap:0.3rem;">
+                  <span class="vf-card-subtitle">Crank</span>
+                  <select id="cal-crank-select" class="vf-select vf-mono" style="width:5.2rem;min-height:30px;padding:0.2rem 0.35rem;font-size:0.76rem;">
+                    <option value="165">165 mm</option>
+                    <option value="170">170 mm</option>
+                    <option value="172.5" selected>172.5 mm</option>
+                    <option value="175">175 mm</option>
+                  </select>
+                </label>
+              </div>
             </div>
 
             <!-- Unified Interactive Canvas (Handles BOTH Static Photo & Dynamic Video Frames!) -->
@@ -339,8 +389,8 @@
                 <div class="vf-row vf-wrap">
                   <button id="vid-play-btn" type="button" class="vf-btn vf-btn--primary vf-btn--sm">Play</button>
                   <button id="vid-speed-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">0.5×</button>
-                  <button id="vid-jump-bdc" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">6 o'clock (BDC)</button>
-                  <button id="vid-jump-tdc" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">12 o'clock (TDC)</button>
+                  <button id="vid-jump-bdc" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">Peak Ext (~5:30)</button>
+                  <button id="vid-jump-tdc" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">Peak Flex (TDC)</button>
                 </div>
                 <span id="vid-frame-readout" class="vf-mono vf-tabular vf-card-subtitle">1/36</span>
               </div>
@@ -422,17 +472,26 @@
             </div>
           </div>
 
+          <!-- Phase 5: Capture Quality & Fit Confidence Layer -->
+          <div id="fit-confidence-card" class="vf-card vf-stack-sm"></div>
+
           <!-- Angle Bars + Static vs Dynamic Clinical Note -->
           <div class="vf-card vf-stack-sm">
-            <h3 class="vf-card-title">Biomechanical Angle Check</h3>
+            <h3 id="angle-check-heading" class="vf-card-title">Biomechanical Angle Check (±2° 2D Deadband)</h3>
             <div id="angle-bars-list" class="vf-angle-bars"></div>
             <p id="static-dynamic-note" data-testid="static-dynamic-note" class="vf-clinical-note"></p>
           </div>
 
-          <!-- Dynamic Video Clinical Alerts (shown when analyzing a dynamic clip) -->
+          <!-- Dynamic Video Clinical Alerts (Peak Ext, TDC, Masked High Saddle, Ankling, Bounce mm) -->
           <div id="dynamic-alerts-card" class="vf-card vf-stack-sm vf-hidden">
-            <h3 class="vf-card-title">Dynamic Pedaling Insights (BDC / TDC / Bounce)</h3>
+            <h3 class="vf-card-title">Dynamic Pedaling Insights (All Steady Revolutions)</h3>
             <div id="dynamic-alerts-list" class="vf-stack-sm"></div>
+          </div>
+
+          <!-- Phase 1.1: Center-of-Mass / Hands-Off Balance Prompt -->
+          <div id="balance-test-prompt" class="vf-card vf-pain-adj-card" style="border-left:4px solid var(--color-accent);">
+            <strong>Center-of-Mass Check (Hands-Off Balance Test)</strong>
+            <div class="vf-card-subtitle">While pedaling at moderate effort on flat ground or a trainer, briefly lift your hands 1 cm off the grips. If you immediately fall forward, your saddle is likely too far forward or tilted nose-down.</div>
           </div>
 
           <!-- Prioritized Adjustments & Pain Prevention Cards -->
@@ -481,6 +540,37 @@
                   <option value="indoor_trainer">Indoor Trainer / Spin</option>
                 </select>
               </div>
+              <div class="vf-field" style="min-width:115px;">
+                <label for="garage-bike-crank" class="vf-label">Crank Length</label>
+                <select id="garage-bike-crank" class="vf-select vf-mono">
+                  <option value="165">165 mm</option>
+                  <option value="170">170 mm</option>
+                  <option value="172.5" selected>172.5 mm</option>
+                  <option value="175">175 mm</option>
+                </select>
+              </div>
+            </div>
+            <!-- Optional MTB Suspension & Dropper Metadata (Phase 3.1) -->
+            <div id="garage-mtb-fields" class="vf-row vf-wrap vf-hidden" style="padding-top:0.45rem;border-top:1px solid var(--color-border);">
+              <div class="vf-field" style="min-width:140px;">
+                <label for="garage-bike-suspension" class="vf-label">Suspension</label>
+                <select id="garage-bike-suspension" class="vf-select">
+                  <option value="full_suspension">Full Suspension</option>
+                  <option value="hardtail">Hardtail</option>
+                </select>
+              </div>
+              <div class="vf-field" style="width:6.8rem;">
+                <label for="garage-bike-travel" class="vf-label">Rear Travel (mm)</label>
+                <input id="garage-bike-travel" type="number" step="5" min="60" max="210" value="140" class="vf-input vf-mono" />
+              </div>
+              <div class="vf-field" style="width:5.5rem;">
+                <label for="garage-bike-sag" class="vf-label">Sag (%)</label>
+                <input id="garage-bike-sag" type="number" step="1" min="0" max="40" value="28" class="vf-input vf-mono" />
+              </div>
+              <label class="vf-row" style="gap:0.45rem;font-size:0.82rem;cursor:pointer;padding-top:1.1rem;">
+                <input id="garage-bike-dropper" type="checkbox" checked />
+                <span>Dropper post</span>
+              </label>
             </div>
             <div class="vf-row">
               <button id="confirm-add-bike-btn" type="button" class="vf-btn vf-btn--primary vf-btn--sm">Save Bike</button>
@@ -629,6 +719,22 @@
             </div>
 
             <div class="vf-field">
+              <label for="calc-height-input" class="vf-label">
+                Rider Height (<span class="unit-cm-in">cm</span>)
+              </label>
+              <input
+                id="calc-height-input"
+                data-testid="calc-height-input"
+                type="number"
+                step="0.5"
+                min="45"
+                max="220"
+                class="vf-input vf-mono vf-tabular"
+              />
+              <span class="vf-card-subtitle">Used for height-scaled MTB XC &amp; Trail handlebar width.</span>
+            </div>
+
+            <div class="vf-field">
               <label for="calc-shoulder-input" class="vf-label">
                 Shoulder Width (<span class="unit-cm-in">cm</span>)
               </label>
@@ -641,7 +747,28 @@
                 max="65"
                 class="vf-input vf-mono vf-tabular"
               />
-              <span class="vf-card-subtitle">Outer acromion bone to outer acromion bone.</span>
+              <span class="vf-card-subtitle">Outer acromion bone to outer acromion bone (Road bar width).</span>
+            </div>
+
+            <div class="vf-field">
+              <label for="calc-crank-select" class="vf-label">Crank Length</label>
+              <select id="calc-crank-select" data-testid="calc-crank-select" class="vf-select vf-mono">
+                <option value="165">165 mm</option>
+                <option value="170">170 mm</option>
+                <option value="172.5" selected>172.5 mm</option>
+                <option value="175">175 mm</option>
+              </select>
+              <span class="vf-card-subtitle">Adjusts saddle window relative to 172.5 mm baseline.</span>
+            </div>
+
+            <div class="vf-field">
+              <label for="calc-pedal-select" class="vf-label">Pedal / Shoe Type</label>
+              <select id="calc-pedal-select" data-testid="calc-pedal-select" class="vf-select">
+                <option value="road_clipless">Road Clipless (0 mm)</option>
+                <option value="mtb_spd">MTB SPD Clipless (−2 mm)</option>
+                <option value="mtb_flat">MTB Flat Pedals / Trail Shoes (−4 mm)</option>
+              </select>
+              <span class="vf-card-subtitle">Accounts for shoe/pedal stack differences.</span>
             </div>
           </div>
 
@@ -832,20 +959,23 @@
       <div id="painters-tape-diagram"></div>
       <div class="vf-stack-sm" style="font-size:0.86rem;line-height:1.5;">
         <div class="vf-pain-adj-card">
-          <strong>1. The Painter's Tape Trick (Biggest Win)</strong>
-          <div class="vf-card-subtitle">Put a tiny dot of bright tape on your <strong>hip bone</strong> (outer upper thigh), <strong>outer knee</strong>, and <strong>outer ankle</strong>. Both the AI and your eye lock onto it instantly.</div>
+          <strong>1. The 4-Dot Painter's Tape Trick (Biggest Win)</strong>
+          <div class="vf-card-subtitle">
+            <strong>Greater Trochanter (side hip joint):</strong> Stand up, press fingertips into the side of your upper thigh ~10 cm below your waistband, and swing your leg forward/back. Tape the bony knob you feel rotating—<strong>NOT</strong> the top rim of your pelvis (iliac crest).<br />
+            Also tape your <strong>outer knee</strong>, <strong>outer ankle</strong>, and a <strong>4th dot on the 5th Metatarsal Head</strong> (outer edge of the ball of your foot over the pedal axle) for true ankle angle &amp; foot pitch.
+          </div>
         </div>
         <div class="vf-pain-adj-card">
           <strong>2. Fitted Clothes &amp; Plain Wall</strong>
           <div class="vf-card-subtitle">Avoid baggy jerseys or black shorts against a dark frame. Film against a plain, well-lit wall—never with a bright window behind you.</div>
         </div>
         <div class="vf-pain-adj-card">
-          <strong>3. Camera Distance &amp; 1× Lens Only</strong>
-          <div class="vf-card-subtitle">Place your phone at hip height, 2.5–3.5 m (8–11 ft) away, strictly 90° side-on. Never use 0.5× ultra-wide (it warps knee angles).</div>
+          <strong>3. Camera Distance, 1× Lens &amp; Bike-Plane Leveling</strong>
+          <div class="vf-card-subtitle">Place your phone at hip height, 2.5–3.5 m (8–11 ft) away, strictly 90° side-on using the 1× lens. In Step 2, tap <strong>Calibrate Axles</strong> (Rear → Front Axle) to auto-level sloped floors and calibrate true mm/px.</div>
         </div>
         <div class="vf-pain-adj-card">
           <strong>4. 5-Second Loupe Check</strong>
-          <div class="vf-card-subtitle">In Step 2, tap any joint chip to see its visual placement popup, then drag with the 2.2× magnifier if needed.</div>
+          <div class="vf-card-subtitle">In Step 2, tap any joint chip to see its anatomical placement popup, then drag with the 2.2× magnifier if needed.</div>
         </div>
       </div>
       <button id="done-accuracy-modal-btn" type="button" class="vf-btn vf-btn--primary vf-btn--block">Got It</button>
@@ -913,6 +1043,6 @@
   <!-- Toast Notification Region -->
   <div id="toast-region" class="vf-toast-region" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/app.js?v=22"></script>
+  <script type="module" src="./js/app.js?v=24"></script>
 </body>
 </html>

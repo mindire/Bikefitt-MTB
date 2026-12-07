@@ -614,6 +614,25 @@ function parseBikeInput(bikeInput, { requireId = false, idGenFn, nowIso }) {
 
   const setupSpecsMm = validateNumericMap(bikeInput.setupSpecsMm, 'setupSpecsMm');
 
+  // Optional MTB & Bike Metadata (Phase 3.1)
+  const suspensionType =
+    bikeInput.suspensionType === 'full_suspension' || bikeInput.suspensionType === 'hardtail'
+      ? bikeInput.suspensionType
+      : null;
+  const rearTravelMm =
+    typeof bikeInput.rearTravelMm === 'number' && Number.isFinite(bikeInput.rearTravelMm) && bikeInput.rearTravelMm > 0
+      ? Math.round(bikeInput.rearTravelMm)
+      : null;
+  const sagPercent =
+    typeof bikeInput.sagPercent === 'number' && Number.isFinite(bikeInput.sagPercent) && bikeInput.sagPercent >= 0 && bikeInput.sagPercent <= 50
+      ? Math.round(bikeInput.sagPercent)
+      : null;
+  const crankLengthMm =
+    typeof bikeInput.crankLengthMm === 'number' && Number.isFinite(bikeInput.crankLengthMm) && bikeInput.crankLengthMm >= 145 && bikeInput.crankLengthMm <= 185
+      ? bikeInput.crankLengthMm
+      : null;
+  const dropperPost = typeof bikeInput.dropperPost === 'boolean' ? bikeInput.dropperPost : null;
+
   let createdAt = null;
   if (bikeInput.createdAt !== undefined && bikeInput.createdAt !== null) {
     if (!isValidIsoDate(bikeInput.createdAt)) {
@@ -637,6 +656,11 @@ function parseBikeInput(bikeInput, { requireId = false, idGenFn, nowIso }) {
     inseamCm,
     notes,
     setupSpecsMm,
+    suspensionType,
+    rearTravelMm,
+    sagPercent,
+    crankLengthMm,
+    dropperPost,
     createdAt,
     updatedAt,
     nowIso,
@@ -1838,7 +1862,7 @@ export function createStorage(options = {}) {
         ? nowIso
         : parsed.updatedAt || nowIso;
 
-      return {
+      const rec = {
         id: parsed.id,
         name: parsed.name,
         bikeType: parsed.bikeType,
@@ -1848,6 +1872,12 @@ export function createStorage(options = {}) {
         createdAt,
         updatedAt,
       };
+      if (parsed.suspensionType) rec.suspensionType = parsed.suspensionType;
+      if (parsed.rearTravelMm !== null) rec.rearTravelMm = parsed.rearTravelMm;
+      if (parsed.sagPercent !== null) rec.sagPercent = parsed.sagPercent;
+      if (parsed.crankLengthMm !== null) rec.crankLengthMm = parsed.crankLengthMm;
+      if (parsed.dropperPost !== null) rec.dropperPost = parsed.dropperPost;
+      return rec;
     };
 
     return runDbOp(
