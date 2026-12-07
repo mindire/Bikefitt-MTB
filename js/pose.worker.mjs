@@ -19,6 +19,7 @@ console.error = (...args) => {
 let landmarker = null;
 let currentRunningMode = 'IMAGE';
 let lastVideoTimestampMs = -1;
+let videoClockOffsetMs = 0;
 
 function toPlainLandmarks(nested) {
   if (!Array.isArray(nested)) return [];
@@ -72,17 +73,19 @@ self.addEventListener('message', async (event) => {
         numPoses: 1,
         minPoseDetectionConfidence: 0.35,
         minPosePresenceConfidence: 0.35,
+        minTrackingConfidence: 0.35,
         outputSegmentationMasks: false,
       });
       currentRunningMode = 'IMAGE';
       lastVideoTimestampMs = -1;
+      videoClockOffsetMs = 0;
 
       self.postMessage({ id, type: 'init:ok' });
       return;
     }
 
     if (type === 'detect') {
-      const { bitmap, timestampMs, useVideoMode } = msg;
+      const { bitmap, timestampMs, useVideoMode, resetVideoTrack } = msg;
       try {
         if (!landmarker) {
           throw new Error('PoseLandmarker is not initialized.');
@@ -91,18 +94,28 @@ self.addEventListener('message', async (event) => {
           throw new Error('Invalid image bitmap dimensions (width and height must be > 0).');
         }
 
-        // Default to crisp per-frame IMAGE mode for 10-15 fps cycling (avoids VIDEO ROI lag & One-Euro damping)
         const wantVideo = Boolean(useVideoMode) && Number.isFinite(timestampMs);
         const targetMode = wantVideo ? 'VIDEO' : 'IMAGE';
+
+        if (wantVideo && resetVideoTrack) {
+          videoClockOffsetMs = Math.max(videoClockOffsetMs + 5000, lastVideoTimestampMs + 5000);
+          if (currentRunningMode === 'VIDEO' && typeof landmarker.setOptions === 'function') {
+            await landmarker.setOptions({ runningMode: 'IMAGE' });
+            await landmarker.setOptions({ runningMode: 'VIDEO' });
+          }
+        }
+
         if (currentRunningMode !== targetMode && typeof landmarker.setOptions === 'function') {
           await landmarker.setOptions({ runningMode: targetMode });
           currentRunningMode = targetMode;
-          if (targetMode === 'VIDEO') lastVideoTimestampMs = -1;
+          if (targetMode === 'VIDEO' && !resetVideoTrack) {
+            videoClockOffsetMs = Math.max(videoClockOffsetMs, lastVideoTimestampMs + 100);
+          }
         }
 
         let raw;
         if (currentRunningMode === 'VIDEO' && typeof landmarker.detectForVideo === 'function') {
-          const safeTs = Math.max(Math.round(timestampMs), lastVideoTimestampMs + 1);
+          const safeTs = Math.max(videoClockOffsetMs + Math.round(timestampMs), lastVideoTimestampMs + 1);
           lastVideoTimestampMs = safeTs;
           raw = landmarker.detectForVideo(bitmap, safeTs);
         } else {

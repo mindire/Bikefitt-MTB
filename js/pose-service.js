@@ -27,7 +27,7 @@ const DEFAULT_CACHE_NAME = 'velofit-ai-v1';
 const DEFAULT_MAX_DIM = 1024;
 const DEFAULT_DETECT_TIMEOUT_MS = 15000;
 
-const DEFAULT_WORKER_URL = new URL('./pose.worker.mjs?v=21', import.meta.url).href;
+const DEFAULT_WORKER_URL = new URL('./pose.worker.mjs?v=27', import.meta.url).href;
 const DEFAULT_VISION_BUNDLE_URL = new URL('../vendor/mediapipe/vision_bundle.mjs', import.meta.url).href;
 const DEFAULT_WASM_BASE_URL = new URL('../vendor/mediapipe/wasm', import.meta.url).href;
 const DEFAULT_MODEL_URL = new URL('../vendor/mediapipe/models/pose_landmarker_full.task', import.meta.url).href;
@@ -205,6 +205,33 @@ async function defaultPrepareImage(imageSource, maxDim, wantBitmap) {
     );
   }
 
+  // Zero-canvas fast path for worker inference when source is already an ImageBitmap or Canvas <= maxDim
+  const isFastSource =
+    (typeof globalThis.ImageBitmap === 'function' && imageSource instanceof globalThis.ImageBitmap) ||
+    (typeof globalThis.HTMLCanvasElement === 'function' && imageSource instanceof globalThis.HTMLCanvasElement);
+  if (wantBitmap && isFastSource && Math.max(srcW, srcH) <= maxDim && typeof globalThis.createImageBitmap === 'function') {
+    const bitmap = await globalThis.createImageBitmap(imageSource);
+    let bitmapTransferred = false;
+    return {
+      width: srcW,
+      height: srcH,
+      canvas: null,
+      bitmap,
+      markBitmapTransferred() {
+        bitmapTransferred = true;
+      },
+      cleanup() {
+        if (bitmap && !bitmapTransferred) {
+          try {
+            bitmap.close?.();
+          } catch {
+            // Ignore close errors
+          }
+        }
+      },
+    };
+  }
+
   const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
   const width = Math.max(1, Math.round(srcW * scale));
   const height = Math.max(1, Math.round(srcH * scale));
@@ -359,7 +386,13 @@ async function createWorkerAdapter({ workerUrl, visionBundleUrl, wasmBaseUrl, mo
       }
       const payload =
         opts.useVideoMode && Number.isFinite(opts.timestampMs)
-          ? { type: 'detect', bitmap, timestampMs: opts.timestampMs, useVideoMode: true }
+          ? {
+              type: 'detect',
+              bitmap,
+              timestampMs: opts.timestampMs,
+              useVideoMode: true,
+              resetVideoTrack: Boolean(opts.resetVideoTrack),
+            }
           : { type: 'detect', bitmap };
       const reply = await callWorker(payload, [bitmap]);
       return reply.result;
@@ -408,10 +441,12 @@ async function createMainThreadAdapter({ visionBundleUrl, wasmBaseUrl, modelByte
     numPoses: 1,
     minPoseDetectionConfidence: 0.35,
     minPosePresenceConfidence: 0.35,
+    minTrackingConfidence: 0.35,
     outputSegmentationMasks: false,
   });
   let currentMode = 'IMAGE';
   let lastTs = -1;
+  let videoClockOffsetMs = 0;
 
   return {
     mode: 'main-thread',
@@ -420,14 +455,23 @@ async function createMainThreadAdapter({ visionBundleUrl, wasmBaseUrl, modelByte
       const input = prepared.canvas || prepared.bitmap || prepared.source;
       const wantVideo = Boolean(opts.useVideoMode) && Number.isFinite(opts.timestampMs);
       const targetMode = wantVideo ? 'VIDEO' : 'IMAGE';
+      if (wantVideo && opts.resetVideoTrack) {
+        videoClockOffsetMs = Math.max(videoClockOffsetMs + 5000, lastTs + 5000);
+        if (currentMode === 'VIDEO' && typeof landmarker.setOptions === 'function') {
+          await landmarker.setOptions({ runningMode: 'IMAGE' });
+          await landmarker.setOptions({ runningMode: 'VIDEO' });
+        }
+      }
       if (currentMode !== targetMode && typeof landmarker.setOptions === 'function') {
         await landmarker.setOptions({ runningMode: targetMode });
         currentMode = targetMode;
-        if (targetMode === 'VIDEO') lastTs = -1;
+        if (targetMode === 'VIDEO' && !opts.resetVideoTrack) {
+          videoClockOffsetMs = Math.max(videoClockOffsetMs, lastTs + 100);
+        }
       }
       let raw;
       if (currentMode === 'VIDEO' && typeof landmarker.detectForVideo === 'function') {
-        const safeTs = Math.max(Math.round(opts.timestampMs), lastTs + 1);
+        const safeTs = Math.max(videoClockOffsetMs + Math.round(opts.timestampMs), lastTs + 1);
         lastTs = safeTs;
         raw = landmarker.detectForVideo(input, safeTs);
       } else {
@@ -887,9 +931,13 @@ export function createPoseService(options = {}) {
         return { status: POSE_STATES.USER_OVERRIDDEN, candidateResult: null };
       }
 
-      // 2. Prepare (validate & downscale <= maxDim)
+      // 2. Prepare (validate & downscale <= effectiveMaxDim)
       const wantBitmap = Boolean(adapter.needsBitmap);
-      prepared = await prepareImage(imageSource, maxDim, wantBitmap);
+      const effectiveMaxDim =
+        Number.isFinite(detectOptions.maxDim) && detectOptions.maxDim > 0
+          ? Math.min(maxDim, detectOptions.maxDim)
+          : maxDim;
+      prepared = await prepareImage(imageSource, effectiveMaxDim, wantBitmap);
       if (!prepared || !(prepared.width > 0 && prepared.height > 0)) {
         throw makeTaggedError('Prepared image has invalid dimensions.', 'INVALID_IMAGE_DIMENSIONS');
       }
@@ -898,11 +946,15 @@ export function createPoseService(options = {}) {
         return { status: 'STALE', stale: true };
       }
 
-      // 3. Run inference (crisp IMAGE mode by default; optional VIDEO mode only if useVideoMode: true)
+      // 3. Run inference (crisp IMAGE mode by default; native VIDEO mode when useVideoMode: true)
       setState(POSE_STATES.DETECTING, onStateChange);
       const detectArgs =
         detectOptions.useVideoMode && Number.isFinite(detectOptions.timestampMs)
-          ? { timestampMs: detectOptions.timestampMs, useVideoMode: true }
+          ? {
+              timestampMs: detectOptions.timestampMs,
+              useVideoMode: true,
+              resetVideoTrack: Boolean(detectOptions.resetVideoTrack),
+            }
           : {};
       const rawResult = await runWithTimeout(adapter.detect(prepared, detectArgs), detectTimeoutMs);
 

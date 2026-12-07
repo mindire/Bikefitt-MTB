@@ -12,13 +12,13 @@
  */
 
 import { BIKE_PROFILES, PAIN_BY_ID } from './kb.js?v=25';
-import { computeComparison, METRIC_KEYS } from './biomechanics.js?v=25';
+import { computeComparison, METRIC_KEYS } from './biomechanics.js?v=27';
 import { createSampleBeforeAfterPair } from './demo-generator.js';
 import { formatCm, formatDeltaMm, formatMm } from './units.js';
 import {
   renderGhostOverlayCanvas,
   renderSessionSkeletonCanvas
-} from './canvas-editor.js?v=25';
+} from './canvas-editor.js?v=27';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -214,12 +214,12 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
         const metaLine = mtbMetaParts.length ? ` · ${mtbMetaParts.join(' · ')}` : '';
         return `
           <div class="vf-bike-card ${active ? 'active' : ''}" data-bike-id="${escapeHtml(bike.id)}">
-            <div class="vf-row-between">
-              <div class="vf-truncate">
+            <div class="vf-row-between" style="align-items:flex-start;">
+              <div class="vf-stack-xs" style="flex:1;min-width:0;">
                 <div class="vf-card-title vf-truncate">${escapeHtml(bike.name)}</div>
                 <div class="vf-card-subtitle">${escapeHtml(prof.name)} · ${count} session${count === 1 ? '' : 's'}${escapeHtml(inseamText)}${escapeHtml(metaLine)}</div>
               </div>
-              <div class="vf-row">
+              <div class="vf-row vf-nowrap">
                 ${active ? '<span class="vf-badge vf-badge--accent">Selected</span>' : ''}
                 <button type="button" class="vf-btn vf-btn--ghost vf-btn--sm" data-delete-bike="${escapeHtml(bike.id)}" aria-label="Delete ${escapeHtml(bike.name)}">Delete</button>
               </div>
@@ -268,12 +268,12 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
           <article class="vf-session-card" data-session-id="${escapeHtml(s.id)}">
             ${thumb ? `<img class="vf-session-thumb" src="${escapeHtml(thumb)}" alt="${escapeHtml(s.label || 'Fit session')}" />` : ''}
             <div class="vf-stack-sm" style="flex:1;min-width:0;">
-              <div class="vf-row-between">
-                <div class="vf-row vf-wrap">
-                  <strong class="vf-truncate">${escapeHtml(localizeLabelUnits(s.label || 'Fit Session', units))}</strong>
+              <div class="vf-row-between vf-wrap" style="gap:0.35rem;">
+                <div class="vf-row vf-wrap" style="min-width:0;flex:1 1 auto;">
+                  <strong class="vf-truncate" style="max-width:100%;">${escapeHtml(localizeLabelUnits(s.label || 'Fit Session', units))}</strong>
                   <span class="vf-badge ${tagBadge}">${escapeHtml(String(s.tag || 'check').toUpperCase())}</span>
                 </div>
-                <span class="vf-badge vf-badge--accent vf-mono">Score ${score}</span>
+                <span class="vf-badge vf-badge--accent vf-mono vf-nowrap">Score ${score}</span>
               </div>
               <div class="vf-card-subtitle">
                 ${escapeHtml(formatDateShort(s.createdAt))}${escapeHtml(saddleMm)}
@@ -351,13 +351,13 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
     const asym = cmp.asymmetry;
     const asymBannerHtml = asym?.isCrossSide
       ? asym.flagged.length > 0
-        ? `<div class="vf-pain-adj-card" style="width:100%;border-left:4px solid var(--color-warning);margin-top:0.45rem;">
+        ? `<div class="vf-callout vf-callout--warning" style="flex:1 1 100%;margin-top:0.25rem;">
             <strong>Left vs. Right Asymmetry Detected (≥ 4° L/R delta)</strong>
             <div class="vf-card-subtitle">${escapeHtml(
               asym.flagged.map((f) => `${f.label}: ${f.absDeltaDeg.toFixed(1)}°`).join(' · ')
             )} — Check cleat fore-aft symmetry, saddle twist, or rear-view pelvic rotation before adding shims.</div>
           </div>`
-        : `<div class="vf-pain-adj-card" style="width:100%;border-left:4px solid var(--color-accent);margin-top:0.45rem;">
+        : `<div class="vf-callout vf-callout--accent" style="flex:1 1 100%;margin-top:0.25rem;">
             <strong>Left vs. Right Symmetry Check (${escapeHtml(asym.beforeSide.toUpperCase())} vs ${escapeHtml(asym.afterSide.toUpperCase())})</strong>
             <div class="vf-card-subtitle">All 5 angles are within &lt; 4° side-to-side — clean left/right symmetry.</div>
           </div>`

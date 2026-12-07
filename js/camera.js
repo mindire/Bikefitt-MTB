@@ -1,16 +1,14 @@
 /**
- * VeloFit v4.2 — Full-Screen Self-Timer Camera Studio Controller
+ * VeloFit v5.2 — Full-Screen Self-Timer Camera Studio Controller
  *
- * Reworked from scratch:
  * - Full-screen zero-crop viewfinder (100dvw x 100dvh, object-fit: contain)
  * - Uncropped native 4:3 full-sensor request (falls back cleanly when sensor prefers 16:9)
  * - Smart primary 1x Main Lens auto-selection + direct 1-tap physical Lens Pills
  * - Live hardware Zoom slider & 1x reset when exposed by active camera track
  * - ResizeObserver exact painted-video overlay alignment (works across portrait/landscape rotations)
- * - Hardware-synced requestVideoFrameCallback 15 fps recorder (true performance.now() timestamps,
- *   zero setInterval drift, zero GC canvas churn, live red recording progress bar)
- * - Gimbal-lock-free gravity horizon leveler (devicemotion, Android & iOS safe)
- * - 1-tap "Phone Cam" button to launch the device's native camera recorder directly
+ * - Hardware-synced requestVideoFrameCallback 30 fps x 7s (210 frames) recorder using a 4-slot
+ *   canvas ring buffer + compact JPEG Blob encoding (low mobile RAM, zero frame-drop stutter)
+ * - Non-obscuring top-center floating recording pill HUD + gimbal-lock-free horizon leveler
  */
 
 const LENS_PREF_KEY = 'velofit_cam_lens_v2';
@@ -168,8 +166,8 @@ export function createCameraController(elements, callbacks = {}) {
   }
 
   function getStartButtonLabel() {
-    if (mode === 'video') return `● Start ${timerSec}s → Record 5.5s`;
-    if (mode === 'rear') return `● Start ${timerSec}s → Record 5s`;
+    if (mode === 'video') return `● Start ${timerSec}s → Record 7s (30fps)`;
+    if (mode === 'rear') return `● Start ${timerSec}s → Record 7s Rear`;
     return `● Start ${timerSec}s Photo Timer`;
   }
 
@@ -184,6 +182,25 @@ export function createCameraController(elements, callbacks = {}) {
     }
     bar.classList.remove('vf-hidden');
     fill.style.width = `${Math.max(0, Math.min(100, ratio * 100)).toFixed(1)}%`;
+  }
+
+  function setRecHud(hudState, text = '') {
+    const pill = getEl('camera-rec-pill');
+    if (!pill) return;
+    if (!hudState) {
+      pill.classList.add('vf-hidden');
+      pill.classList.remove('is-warmup', 'is-recording');
+      pill.innerHTML = '';
+      return;
+    }
+    pill.classList.remove('vf-hidden');
+    pill.classList.toggle('is-warmup', hudState === 'warmup');
+    pill.classList.toggle('is-recording', hudState === 'recording');
+    if (hudState === 'recording') {
+      pill.innerHTML = `<span class="vf-rec-dot" aria-hidden="true"></span><span>${text}</span>`;
+    } else {
+      pill.textContent = text;
+    }
   }
 
   function cancelCountdown({ keepFinishing = false } = {}) {
@@ -202,6 +219,7 @@ export function createCameraController(elements, callbacks = {}) {
       recFinishFn = null;
     }
     setRecBarProgress(null);
+    setRecHud(null);
     if (countdownEl) {
       countdownEl.classList.add('vf-hidden');
       countdownEl.textContent = '';
@@ -236,11 +254,11 @@ export function createCameraController(elements, callbacks = {}) {
     if (!hintEl) return;
     const isPortraitFeed = video && video.videoHeight > video.videoWidth;
     if (mode === 'rear') {
-      hintEl.textContent = 'Align rear tire & seatpost on green centerline · Pedal smoothly 5s';
+      hintEl.textContent = 'Align rear tire & seatpost on green centerline · 1s warm-up, then 7s @ 30fps (210 frames)';
     } else if (mode === 'video') {
       hintEl.textContent = isPortraitFeed
-        ? 'Rotate phone sideways (landscape) · Start pedaling before beep, holds 5.5s steady @ 15fps'
-        : 'Align wheels on dashed line · Start pedaling at beep (1.5s warm-up + 5.5s @ 15fps)';
+        ? 'Rotate phone sideways (landscape) · 1.5s warm-up, then 7s @ 30fps (210 frames)'
+        : 'Align wheels on dashed line · 1.5s warm-up, then 7s @ 30fps (210 frames)';
     } else {
       hintEl.textContent = isPortraitFeed
         ? 'Rotate phone sideways (landscape) · Camera-side crank at 6 o’clock (BDC)'
@@ -546,16 +564,29 @@ export function createCameraController(elements, callbacks = {}) {
     }
   }
 
+  function encodeCanvasToJpegBlob(canvasEl, quality = 0.8) {
+    if (!canvasEl || typeof canvasEl.toBlob !== 'function') {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      try {
+        canvasEl.toBlob((blob) => resolve(blob || null), 'image/jpeg', quality);
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
   /**
-   * Hardware-synced 15 fps 1:1 video recorder using requestVideoFrameCallback
+   * Hardware-synced 30 fps × 7s (210-frame) recorder using requestVideoFrameCallback
    * (with requestAnimationFrame fallback) and true performance.now() timestamps.
-   * - Keeps ideal 60 fps camera shutter to eliminate indoor motion blur
-   * - Side-view video: 1.5s zero-allocation cadence warm-up -> 5.5s steady 15 fps (~82 crisp 1:1 frames = 7-8 revs)
-   * - Rear-view video: 1.0s warm-up -> 5.0s @ 12 fps (~60 crisp frames)
-   * - Every captured frame gets a real MediaPipe pose detection (zero 6 fps chord shortcutting & zero mobile RAM bloat!)
-   * - Captures median device gravity roll angle (`cameraRollDeg`) for trainer/spin/rear-view auto-leveling
+   * - Keeps ideal 60 fps camera shutter to minimize indoor motion blur
+   * - Side-view video: 1.5s zero-allocation cadence warm-up -> 7.0s @ 30 fps = 210 frames
+   * - Rear-view video: 1.0s warm-up -> 7.0s @ 30 fps = 210 frames
+   * - Uses a 4-slot 560 px canvas ring buffer + compact JPEG Blobs (eliminates mobile RAM bloat)
+   * - Captures median device gravity roll angle (`cameraRollDeg`) for trainer/spin/rear-view leveling
    */
-  function startVideoRecording(recordSec = 5.5) {
+  function startVideoRecording(recordSec = 7.0) {
     if (!stream || !video) {
       if (errorEl) {
         errorEl.textContent = 'Camera stream is not ready. Try closing and reopening the camera.';
@@ -568,11 +599,19 @@ export function createCameraController(elements, callbacks = {}) {
     const warmupMs = isRear ? 1000 : 1500;
     const recordMs = recordSec * 1000;
     const totalMs = warmupMs + recordMs;
-    const targetFps = isRear ? 12 : 15;
+    const targetFps = 30;
     const minFrameGapMs = 1000 / targetFps;
-    const maxFrames = Math.round(recordSec * targetFps) + 2;
+    const maxFrames = Math.min(210, Math.round(recordSec * targetFps));
     const capturedFrames = [];
+    const pendingEncodes = [];
     const rollSamples = [];
+
+    // 4-slot reusable canvas ring buffer (~3.6 MB total instead of 210 textures)
+    const RING_SLOTS = 4;
+    const ringCanvases = Array.from({ length: RING_SLOTS }, () => document.createElement('canvas'));
+    const ringCtxs = ringCanvases.map((c) => c.getContext('2d', { alpha: false }));
+    let captureIdx = 0;
+
     let finalW = 0;
     let finalH = 0;
     const startPerfMs = performance.now();
@@ -580,23 +619,37 @@ export function createCameraController(elements, callbacks = {}) {
     let lastGrabPerfMs = -Infinity;
     let handleId = null;
     let beepedRecStart = false;
+    let finishing = false;
+    let cancelled = false;
     const useRVFC = typeof video.requestVideoFrameCallback === 'function';
 
     isRecording = true;
     playBeep(880, 120);
     setRecBarProgress(0);
 
+    // Hide centered dark veil so rider sees framing clearly during capture; show top-center HUD pill
     if (countdownEl) {
-      countdownEl.textContent = 'PEDAL…';
-      countdownEl.classList.remove('vf-hidden');
+      countdownEl.classList.add('vf-hidden');
+      countdownEl.textContent = '';
     }
+    setRecHud('warmup', 'PEDAL…');
     if (startBtn) {
       startBtn.textContent = '■ Stop & Analyze';
       startBtn.dataset.counting = 'true';
       startBtn.dataset.recording = 'true';
     }
 
+    const releaseRing = () => {
+      for (const c of ringCanvases) {
+        try {
+          c.width = 0;
+          c.height = 0;
+        } catch (_) {}
+      }
+    };
+
     const stopLoop = () => {
+      cancelled = true;
       if (handleId !== null) {
         if (useRVFC && typeof video.cancelVideoFrameCallback === 'function') {
           try {
@@ -607,19 +660,39 @@ export function createCameraController(elements, callbacks = {}) {
         }
         handleId = null;
       }
+      releaseRing();
     };
 
-    const finishRecording = () => {
-      if (!isRecording) return;
+    const finishRecording = async () => {
+      if (!isRecording || finishing) return;
+      finishing = true;
       isRecording = false;
-      stopLoop();
+      if (handleId !== null) {
+        if (useRVFC && typeof video.cancelVideoFrameCallback === 'function') {
+          try {
+            video.cancelVideoFrameCallback(handleId);
+          } catch (_) {}
+        } else {
+          cancelAnimationFrame(handleId);
+        }
+        handleId = null;
+      }
       recCancelFn = null;
       recFinishFn = null;
       setRecBarProgress(null);
+      setRecHud(null);
 
+      try {
+        await Promise.all(pendingEncodes);
+      } catch (_) {}
+      releaseRing();
+
+      if (cancelled) return;
+
+      const validFrames = capturedFrames.filter((f) => f && (f.blob || f.image));
       const recBasis = recStartPerfMs ?? startPerfMs;
       const actualDurSec = Math.max(0.2, (performance.now() - recBasis) / 1000);
-      const effectiveFps = Math.max(6, Math.min(24, Math.round(capturedFrames.length / actualDurSec)));
+      const effectiveFps = Math.max(12, Math.min(35, Math.round(validFrames.length / actualDurSec)));
       let cameraRollDeg = null;
       if (rollSamples.length > 0) {
         const sorted = rollSamples.slice().sort((a, b) => a - b);
@@ -628,19 +701,19 @@ export function createCameraController(elements, callbacks = {}) {
       playBeep(1320, 200);
       close();
 
-      if (isRear && callbacks.onRearFramesCapture && capturedFrames.length >= 3) {
+      if (isRear && callbacks.onRearFramesCapture && validFrames.length >= 3) {
         callbacks.onRearFramesCapture({
-          frames: capturedFrames,
-          width: finalW || 640,
-          height: finalH || 480,
+          frames: validFrames,
+          width: finalW || 560,
+          height: finalH || 420,
           fps: effectiveFps,
           cameraRollDeg
         });
-      } else if (callbacks.onVideoFramesCapture && capturedFrames.length >= 3) {
+      } else if (callbacks.onVideoFramesCapture && validFrames.length >= 3) {
         callbacks.onVideoFramesCapture({
-          frames: capturedFrames,
-          width: finalW || 640,
-          height: finalH || 480,
+          frames: validFrames,
+          width: finalW || 560,
+          height: finalH || 420,
           fps: effectiveFps,
           cameraRollDeg
         });
@@ -651,7 +724,7 @@ export function createCameraController(elements, callbacks = {}) {
     recFinishFn = finishRecording;
 
     const scheduleNext = () => {
-      if (!isRecording) return;
+      if (!isRecording || finishing || cancelled) return;
       if (useRVFC) {
         handleId = video.requestVideoFrameCallback(onFrame);
       } else {
@@ -661,7 +734,7 @@ export function createCameraController(elements, callbacks = {}) {
 
     const onFrame = () => {
       handleId = null;
-      if (!isRecording || !stream || !video) {
+      if (!isRecording || finishing || cancelled || !stream || !video) {
         finishRecording();
         return;
       }
@@ -673,9 +746,9 @@ export function createCameraController(elements, callbacks = {}) {
         rollSamples.push(smoothedTilt);
       }
 
-      // Phase 1: Zero-allocation cadence warm-up so rider settles into steady RPM before grabbing frames
+      // Phase 1: Zero-allocation cadence warm-up so rider reaches steady RPM before grabbing frames
       if (elapsedMs < warmupMs) {
-        if (countdownEl) countdownEl.textContent = 'PEDAL…';
+        setRecHud('warmup', 'PEDAL…');
         setRecBarProgress(0);
         scheduleNext();
         return;
@@ -691,28 +764,57 @@ export function createCameraController(elements, callbacks = {}) {
       setRecBarProgress(recElapsedMs / recordMs);
 
       const secsLeft = Math.max(0, Math.ceil((recordMs - recElapsedMs) / 1000));
-      if (countdownEl) {
-        countdownEl.textContent = `REC ${secsLeft}s`;
-      }
+      setRecHud('recording', `REC ${secsLeft}s · ${capturedFrames.length}/${maxFrames}`);
 
-      // Grab hardware-synced 1:1 frame strictly at 15 fps (side) / 12 fps (rear) with real timestamp
-      if (now - lastGrabPerfMs >= minFrameGapMs * 0.88) {
+      // Hardware-synced 30 fps (0.72 * 33.33ms = 24ms locks cleanly to 30Hz and every 2nd 60Hz frame)
+      if (now - lastGrabPerfMs >= minFrameGapMs * 0.72) {
         const vw = video.videoWidth;
         const vh = video.videoHeight;
         if (vw > 0 && vh > 0) {
-          const scale = Math.min(1, 640 / Math.max(vw, vh));
+          const scale = Math.min(1, 560 / Math.max(vw, vh));
           const cw = Math.max(2, Math.round(vw * scale));
           const ch = Math.max(2, Math.round(vh * scale));
           finalW = cw;
           finalH = ch;
-          const c = document.createElement('canvas');
-          c.width = cw;
-          c.height = ch;
-          c.getContext('2d').drawImage(video, 0, 0, vw, vh, 0, 0, cw, ch);
-          capturedFrames.push({
+
+          const slot = captureIdx % RING_SLOTS;
+          captureIdx += 1;
+          const slotCanvas = ringCanvases[slot];
+          const slotCtx = ringCtxs[slot];
+          if (slotCanvas.width !== cw || slotCanvas.height !== ch) {
+            slotCanvas.width = cw;
+            slotCanvas.height = ch;
+          }
+          slotCtx.drawImage(video, 0, 0, vw, vh, 0, 0, cw, ch);
+
+          const entry = {
             timeSec: Math.round(recElapsedMs) / 1000,
-            image: c
-          });
+            blob: null,
+            image: null
+          };
+          capturedFrames.push(entry);
+
+          if (typeof slotCanvas.toBlob === 'function') {
+            const p = encodeCanvasToJpegBlob(slotCanvas, 0.8).then((blob) => {
+              if (blob) {
+                entry.blob = blob;
+              } else if (!cancelled) {
+                const copy = document.createElement('canvas');
+                copy.width = cw;
+                copy.height = ch;
+                copy.getContext('2d').drawImage(slotCanvas, 0, 0);
+                entry.image = copy;
+              }
+            });
+            pendingEncodes.push(p);
+          } else {
+            const copy = document.createElement('canvas');
+            copy.width = cw;
+            copy.height = ch;
+            copy.getContext('2d').drawImage(slotCanvas, 0, 0);
+            entry.image = copy;
+          }
+
           lastGrabPerfMs = now;
         }
       }
@@ -753,10 +855,8 @@ export function createCameraController(elements, callbacks = {}) {
       if (remaining <= 0) {
         clearInterval(countdownId);
         countdownId = null;
-        if (mode === 'video') {
-          startVideoRecording(5.5);
-        } else if (mode === 'rear') {
-          startVideoRecording(5);
+        if (mode === 'video' || mode === 'rear') {
+          startVideoRecording(7.0);
         } else {
           cancelCountdown();
           captureFrame();
@@ -828,9 +928,9 @@ export function createCameraController(elements, callbacks = {}) {
     if (titleEl) {
       titleEl.textContent =
         mode === 'rear'
-          ? '5s Rear-View'
+          ? 'Rear-View · 7s @ 30fps'
           : mode === 'video'
-            ? 'Solo Video (5.5s · 15fps)'
+            ? 'Solo Video · 7s @ 30fps'
             : 'Self-Timer Photo';
     }
 

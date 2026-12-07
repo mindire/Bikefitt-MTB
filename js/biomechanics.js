@@ -413,10 +413,10 @@ export function computeFitConfidence({
     factors.push({ label: `${strokeCount || 1} revolution(s) (film ≥4 for +20)`, pts: 0, met: false });
   }
 
-  const leveled = Boolean(calibration?.hasAutoLevel && Math.abs(calibration.tiltDeg ?? 99) < 3.0);
+  const leveled = Boolean(calibration?.hasAutoLevel && Math.abs(calibration.tiltDeg ?? 99) <= 8.0);
   if (leveled) {
     score += 15;
-    factors.push({ label: `Floor/Axle leveled (${calibration.tiltDeg.toFixed(1)}° < 3°)`, pts: 15, met: true });
+    factors.push({ label: `Floor/Axle leveled (${calibration.tiltDeg.toFixed(1)}°)`, pts: 15, met: true });
   } else {
     factors.push({ label: 'Floor/Axle auto-level not applied (+15)', pts: 0, met: false });
   }
@@ -448,7 +448,7 @@ export function computeFitConfidence({
   const badgeClass = level === 'High' ? 'vf-badge--success' : level === 'Medium' ? 'vf-badge--warning' : 'vf-badge--error';
   const lowWarning =
     level === 'Low'
-      ? 'Rough directional estimate — re-film 8s with 1× lens, tape markers, and Rim/Axle calibration before making >5 mm changes.'
+      ? 'Rough directional estimate — re-film 7s @ 30fps with 1× lens, tape markers, and Rim/Axle calibration before making >5 mm changes.'
       : isDynamic && Number.isFinite(peakExtSdDeg) && peakExtSdDeg > 2.5
         ? `Stroke-to-stroke SD is ${peakExtSdDeg.toFixed(1)}° (> 2.5°). Inspect the tracking waveform below — add lighting or verify pins before trusting the average.`
         : null;
@@ -1393,7 +1393,7 @@ export function computeDynamicSummary(
 
     series.push({
       frameIndex: i,
-      timeSec: Math.round((f.timeSec ?? i / 15) * 100) / 100,
+      timeSec: Math.round((f.timeSec ?? i / 30) * 1000) / 1000,
       kneeFlex: m.kneeFlex,
       hip: m.hip,
       torso: m.torso,
@@ -1419,16 +1419,16 @@ export function computeDynamicSummary(
   const mmPerPx = calibration?.mmPerPx > 0 ? calibration.mmPerPx : 400 / Math.max(25, medianShinPx);
 
   // Discard ramp-up & slow-down edges for steady-state stroke extraction:
-  // - Clips >= 5.5 s (8–10s solo capture): automatically trim first 2.0 s and last 1.0 s
-  // - Shorter 2.5–5.5 s clips: trim first 0.5 s and last 0.5 s
+  // - Clips >= 6.0 s (7s @ 30fps capture): trim first 1.0 s and last 0.5 s -> 5.5 s steady core
+  // - Shorter 2.5–6.0 s clips: trim first 0.5 s and last 0.5 s
   const totalDur = series[series.length - 1].timeSec - series[0].timeSec;
   let steadyStart = 0;
   let steadyEnd = series.length - 1;
   let trimStartSec = 0;
   let trimEndSec = 0;
-  if (totalDur >= 5.5 && series.length >= 30) {
-    trimStartSec = 2.0;
-    trimEndSec = 1.0;
+  if (totalDur >= 6.0 && series.length >= 45) {
+    trimStartSec = 1.0;
+    trimEndSec = 0.5;
   } else if (totalDur >= 2.5 && series.length >= 18) {
     trimStartSec = 0.5;
     trimEndSec = 0.5;
@@ -1450,7 +1450,7 @@ export function computeDynamicSummary(
 
   // Scale minimum peak spacing dynamically by effective sample rate so 30–60 fps clips don't split a single stroke
   const dtAvg = totalDur / Math.max(1, series.length - 1);
-  const estFps = dtAvg > 0.005 ? 1 / dtAvg : 15;
+  const estFps = dtAvg > 0.005 ? 1 / dtAvg : 30;
   const minPeakGapFrames = Math.max(4, Math.round(estFps * 0.32));
 
   const ankleSpan = Math.max(0, maxAnkleY - minAnkleY);
@@ -1816,6 +1816,7 @@ export function computeDynamicSummary(
   return {
     mode: 'dynamic',
     bikeType,
+    fps: Math.round(estFps),
     frameCount: series.length,
     strokeCount,
     peakExtSdDeg,

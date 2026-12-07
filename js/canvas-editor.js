@@ -9,8 +9,8 @@
  * - Side-by-side & Ghost Skeleton Overlay renderers for Before/After comparison
  */
 
-import { BIKE_PROFILES, LANDMARK_META, LANDMARK_ORDER } from './kb.js?v=25';
-import { computeMetrics, evaluateStatus } from './biomechanics.js?v=25';
+import { BIKE_PROFILES, LANDMARK_META, LANDMARK_ORDER, getDisciplineTargets } from './kb.js?v=25';
+import { computeMetrics, evaluateStatus } from './biomechanics.js?v=27';
 
 const SKELETON_SEGMENTS = [
   ['ankle', 'knee'],
@@ -157,6 +157,7 @@ export function createCanvasEditor(canvas, callbacks = {}) {
   let photoHeight = 640;
   let landmarks = null;
   let bikeType = 'road_endurance';
+  let isDynamic = false;
   let facingRight = true;
   let selectedKey = 'knee';
   let draggingKey = null;
@@ -234,8 +235,8 @@ export function createCanvasEditor(canvas, callbacks = {}) {
     const tokens = getThemeTokens();
 
     ctx.clearRect(0, 0, w, h);
-    // Neutral backdrop for letterbox/pillarbox margins
-    ctx.fillStyle = '#0b1120';
+    // Neutral Forest Carbon backdrop for letterbox/pillarbox margins
+    ctx.fillStyle = '#0b110e';
     ctx.fillRect(0, 0, w, h);
 
     // Draw aspect-preserved photo
@@ -247,8 +248,7 @@ export function createCanvasEditor(canvas, callbacks = {}) {
     }
 
     const metrics = computeMetrics(landmarks, photoWidth, photoHeight, facingRight, calibration);
-    const profile = BIKE_PROFILES[bikeType] || BIKE_PROFILES.road_endurance;
-    const targets = profile.targets;
+    const targets = getDisciplineTargets(bikeType, isDynamic);
 
     // Horizontal reference dashed line at hip
     ctx.save();
@@ -397,7 +397,7 @@ export function createCanvasEditor(canvas, callbacks = {}) {
       ctx.beginPath();
       ctx.arc(lx, ly, loupeR, 0, Math.PI * 2);
       ctx.clip();
-      ctx.fillStyle = '#0b1120';
+      ctx.fillStyle = '#0b110e';
       ctx.fillRect(lx - loupeR, ly - loupeR, loupeR * 2, loupeR * 2);
       ctx.drawImage(
         image,
@@ -626,6 +626,7 @@ export function createCanvasEditor(canvas, callbacks = {}) {
       if (opts.photoHeight !== undefined) photoHeight = opts.photoHeight;
       if (opts.landmarks !== undefined) landmarks = opts.landmarks;
       if (opts.bikeType !== undefined) bikeType = opts.bikeType;
+      if (opts.isDynamic !== undefined) isDynamic = Boolean(opts.isDynamic);
       if (opts.facingRight !== undefined) facingRight = opts.facingRight;
       if (opts.calibration !== undefined) calibration = opts.calibration;
       if (opts.clearUndo) {
@@ -711,7 +712,7 @@ export function renderSessionSkeletonCanvas(canvas, session, imgEl, strokeColor 
   canvas.height = Math.round(h * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  ctx.fillStyle = '#0b1120';
+  ctx.fillStyle = '#0b110e';
   ctx.fillRect(0, 0, w, h);
 
   const pw = (imgEl && (imgEl.naturalWidth || imgEl.width)) || session?.photoWidth || 960;
@@ -747,7 +748,7 @@ export function renderGhostOverlayCanvas(
   canvas.height = Math.round(h * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  ctx.fillStyle = '#0b1120';
+  ctx.fillStyle = '#0b110e';
   ctx.fillRect(0, 0, w, h);
 
   const bW = (beforeImg && (beforeImg.naturalWidth || beforeImg.width)) || beforeSession?.photoWidth || 960;
