@@ -11,7 +11,7 @@ import {
   MTB_ATTACK_TARGETS,
   PAIN_DATABASE,
   getDisciplineTargets
-} from './kb.js?v=24';
+} from './kb.js?v=25';
 import { formatMm, formatMmRange } from './units.js';
 
 export const METRIC_KEYS = ['kneeFlex', 'torso', 'shoulder', 'elbow', 'hip'];
@@ -76,9 +76,11 @@ export function rotatePixelPoint(pt, tiltRad = 0) {
 }
 
 /**
- * Compute bike-plane scale (mm/px) & auto-level floor tilt from 2 clicked normalized points:
- * - mode === 'axles': Rear Axle -> Front Axle (measures BOTH scale and floorTiltAngle!)
- * - mode === 'crank': Bottom Bracket -> Pedal Spindle (measures scale from crankLengthMm)
+ * Compute bike-plane scale (mm/px) &/or auto-level floor tilt from 2 clicked normalized points:
+ * - mode === 'axles': Rear Axle -> Front Axle (measures BOTH scale and floorTiltAngle)
+ * - mode === 'rim':   Wheel Rim Diameter (700c/29" 622 mm, 27.5" 584 mm, 26" 559 mm — scale only)
+ * - mode === 'crank': Bottom Bracket -> Pedal Spindle (scale from crankLengthMm)
+ * - mode === 'level': Decoupled Floor / Horizontal Reference Line (tilt auto-level only, ideal for trainers/spin bikes)
  */
 export function computeBikeCalibration({
   p1,
@@ -88,11 +90,12 @@ export function computeBikeCalibration({
   photoWidth = 960,
   photoHeight = 640
 } = {}) {
+  const isLevelOnly = mode === 'level';
   if (
     !p1 || !p2 ||
     !Number.isFinite(p1.x) || !Number.isFinite(p1.y) ||
     !Number.isFinite(p2.x) || !Number.isFinite(p2.y) ||
-    !Number.isFinite(referenceMm) || referenceMm <= 0
+    (!isLevelOnly && (!Number.isFinite(referenceMm) || referenceMm <= 0))
   ) {
     return null;
   }
@@ -106,10 +109,11 @@ export function computeBikeCalibration({
   const distPx = Math.hypot(x2 - x1, y2 - y1);
   if (distPx < 10) return null;
 
-  const mmPerPx = referenceMm / distPx;
+  const mmPerPx = isLevelOnly ? null : Math.round((referenceMm / distPx) * 1000) / 1000;
+  const computesTilt = mode === 'axles' || mode === 'level';
   let tiltRad = 0;
-  if (mode === 'axles') {
-    // Always orient vector left-to-right so tiltDeg is small (-15..+15 deg) regardless of click order
+  if (computesTilt) {
+    // Always orient vector left-to-right so tiltDeg stays within small floor slope (-25..+25 deg)
     const dx = x2 >= x1 ? x2 - x1 : x1 - x2;
     const dy = x2 >= x1 ? y2 - y1 : y1 - y2;
     tiltRad = Math.atan2(dy, dx);
@@ -120,13 +124,56 @@ export function computeBikeCalibration({
     mode,
     p1: { x: p1.x, y: p1.y },
     p2: { x: p2.x, y: p2.y },
-    referenceMm: round1(referenceMm),
+    levelP1: computesTilt ? { x: p1.x, y: p1.y } : null,
+    levelP2: computesTilt ? { x: p2.x, y: p2.y } : null,
+    scaleP1: !isLevelOnly ? { x: p1.x, y: p1.y } : null,
+    scaleP2: !isLevelOnly ? { x: p2.x, y: p2.y } : null,
+    scaleMode: !isLevelOnly ? mode : null,
+    referenceMm: isLevelOnly ? null : round1(referenceMm),
     distPx: round1(distPx),
-    mmPerPx: Math.round(mmPerPx * 1000) / 1000,
+    mmPerPx,
     tiltRad,
     tiltDeg,
-    hasAutoLevel: mode === 'axles'
+    hasAutoLevel: computesTilt
   };
+}
+
+/**
+ * Merge a new calibration step with an existing calibration so users can decouple
+ * Floor Level (for spin bikes / wheel-off trainers) from Scale (Rim or Crank).
+ */
+export function mergeBikeCalibration(existing, next) {
+  if (!next) return existing || null;
+  if (!existing || next.mode === 'axles') return next;
+  if (next.mode === 'level') {
+    return {
+      ...existing,
+      mode: existing.mmPerPx > 0 ? `${existing.scaleMode || existing.mode}+level` : 'level',
+      levelP1: next.p1,
+      levelP2: next.p2,
+      p1: existing.scaleP1 || next.p1,
+      p2: existing.scaleP2 || next.p2,
+      tiltRad: next.tiltRad,
+      tiltDeg: next.tiltDeg,
+      hasAutoLevel: true
+    };
+  }
+  // Rim or Crank scale preserving existing decoupled Floor Level if present
+  if (existing.hasAutoLevel) {
+    return {
+      ...next,
+      mode: `${next.mode}+level`,
+      scaleMode: next.mode,
+      scaleP1: next.p1,
+      scaleP2: next.p2,
+      levelP1: existing.levelP1 || existing.p1,
+      levelP2: existing.levelP2 || existing.p2,
+      tiltRad: existing.tiltRad,
+      tiltDeg: existing.tiltDeg,
+      hasAutoLevel: true
+    };
+  }
+  return next;
 }
 
 /**
@@ -343,6 +390,7 @@ export function computeFitScore(metrics, bikeType = 'road_endurance', options = 
 export function computeFitConfidence({
   isDynamic = false,
   strokeCount = 0,
+  peakExtSdDeg = null,
   calibration = null,
   usedTapeSnap = false,
   userAdjusted = false
@@ -368,14 +416,14 @@ export function computeFitConfidence({
   const leveled = Boolean(calibration?.hasAutoLevel && Math.abs(calibration.tiltDeg ?? 99) < 3.0);
   if (leveled) {
     score += 15;
-    factors.push({ label: `Axle auto-level (${calibration.tiltDeg.toFixed(1)}° < 3°)`, pts: 15, met: true });
+    factors.push({ label: `Floor/Axle leveled (${calibration.tiltDeg.toFixed(1)}° < 3°)`, pts: 15, met: true });
   } else {
-    factors.push({ label: 'Axle auto-level not applied (+15)', pts: 0, met: false });
+    factors.push({ label: 'Floor/Axle auto-level not applied (+15)', pts: 0, met: false });
   }
 
   if (usedTapeSnap || userAdjusted) {
     score += 15;
-    factors.push({ label: usedTapeSnap ? 'Tape snap locked' : 'Manual loupe check', pts: 15, met: true });
+    factors.push({ label: usedTapeSnap ? 'HSV tape snap locked' : 'Manual loupe check', pts: 15, met: true });
   } else {
     factors.push({ label: 'Tape markers or loupe check (+15)', pts: 0, met: false });
   }
@@ -384,15 +432,26 @@ export function computeFitConfidence({
     score += 10;
     factors.push({ label: 'Bike-plane scale calibrated', pts: 10, met: true });
   } else {
-    factors.push({ label: 'Bike-plane scale not calibrated (+10)', pts: 0, met: false });
+    factors.push({ label: 'Bike-plane / Rim scale not calibrated (+10)', pts: 0, met: false });
+  }
+
+  if (isDynamic && Number.isFinite(peakExtSdDeg)) {
+    if (peakExtSdDeg > 2.5) {
+      score = Math.max(15, score - 15);
+      factors.push({ label: `Noisy stroke SD (${peakExtSdDeg.toFixed(1)}° > 2.5°)`, pts: -15, met: false });
+    } else {
+      factors.push({ label: `Repeatable strokes (SD ${peakExtSdDeg.toFixed(1)}° ≤ 2.5°)`, pts: 0, met: true });
+    }
   }
 
   const level = score >= 75 ? 'High' : score >= 45 ? 'Medium' : 'Low';
   const badgeClass = level === 'High' ? 'vf-badge--success' : level === 'Medium' ? 'vf-badge--warning' : 'vf-badge--error';
   const lowWarning =
     level === 'Low'
-      ? 'Rough directional estimate — re-film with 1× lens, tape markers, and axle calibration before making >5 mm changes.'
-      : null;
+      ? 'Rough directional estimate — re-film 8s with 1× lens, tape markers, and Rim/Axle calibration before making >5 mm changes.'
+      : isDynamic && Number.isFinite(peakExtSdDeg) && peakExtSdDeg > 2.5
+        ? `Stroke-to-stroke SD is ${peakExtSdDeg.toFixed(1)}° (> 2.5°). Inspect the tracking waveform below — add lighting or verify pins before trusting the average.`
+        : null;
 
   return { score, level, badgeClass, factors, lowWarning };
 }
@@ -818,12 +877,15 @@ export function analyzeMtbAttackPosition(
   photoHeight = 640,
   facingRight = true,
   calibration = null,
-  units = 'metric'
+  units = 'metric',
+  options = {}
 ) {
   const profile = BIKE_PROFILES[bikeType] || BIKE_PROFILES.mtb_trail;
   const m = computeMetrics(landmarks, photoWidth, photoHeight, facingRight, calibration);
   const safeUnits = units === 'imperial' ? 'imperial' : 'metric';
   const tiltRad = calibration?.hasAutoLevel && Number.isFinite(calibration.tiltRad) ? calibration.tiltRad : 0;
+  const barWidthMm = Number.isFinite(options?.barWidthMm) && options.barWidthMm > 0 ? options.barWidthMm : null;
+  const isWideBar = Boolean(barWidthMm && barWidthMm >= 760);
 
   const toPt = (lm) =>
     lm && Number.isFinite(lm.x) && Number.isFinite(lm.y)
@@ -840,20 +902,27 @@ export function analyzeMtbAttackPosition(
   const shinPx = hip && knee && ankle ? Math.max(20, segLen(knee, ankle)) : 120;
   const mmPerPx = calibration?.mmPerPx > 0 ? calibration.mmPerPx : 400 / shinPx;
 
-  // Hip-to-BB horizontal offset (negative = hips cleanly behind BB/pedal midline)
+  // Hip-to-BB horizontal offset (modern long-and-slack MTBs need centered -80 to -20 mm on flat ground)
   const dir = facingRight ? 1 : -1;
-  const hipToBbMm = hip && ankle ? Math.round((hip.x - ankle.x) * dir * mmPerPx) : -60;
+  const hipToBbMm = hip && ankle ? Math.round((hip.x - ankle.x) * dir * mmPerPx) : -45;
+  const hipMin = MTB_ATTACK_TARGETS.hipToBbOffsetMm.min;
+  const hipMax = MTB_ATTACK_TARGETS.hipToBbOffsetMm.max;
   const hipStatus =
-    hipToBbMm >= MTB_ATTACK_TARGETS.hipToBbOffsetMm.min && hipToBbMm <= MTB_ATTACK_TARGETS.hipToBbOffsetMm.max
+    hipToBbMm >= hipMin && hipToBbMm <= hipMax
       ? 'optimal'
-      : hipToBbMm > -20
+      : hipToBbMm > hipMax
         ? 'adjust'
         : 'borderline';
 
-  const elbowLocked = m.elbow < MTB_ATTACK_TARGETS.elbowFlex.lockedBelow;
+  // Wide bars (760-800 mm) spread hands laterally, making arms look ~3-5° straighter in 2D side-view
+  const lockedBelow = isWideBar ? Math.max(15, MTB_ATTACK_TARGETS.elbowFlex.lockedBelow - 4) : MTB_ATTACK_TARGETS.elbowFlex.lockedBelow;
+  const elbowTarget = isWideBar
+    ? { min: MTB_ATTACK_TARGETS.elbowFlex.min - 4, max: MTB_ATTACK_TARGETS.elbowFlex.max }
+    : MTB_ATTACK_TARGETS.elbowFlex;
+  const elbowLocked = m.elbow < lockedBelow;
   const elbowStatus = elbowLocked
     ? 'adjust'
-    : evaluateStatus(m.elbow, MTB_ATTACK_TARGETS.elbowFlex);
+    : evaluateStatus(m.elbow, elbowTarget);
 
   const kneeStatus = evaluateStatus(m.kneeFlex, MTB_ATTACK_TARGETS.kneeFlex);
 
@@ -867,31 +936,35 @@ export function analyzeMtbAttackPosition(
   const leverTargetMin = Math.max(25, Math.min(45, forearmDownDeg));
   const leverTargetMax = Math.min(50, leverTargetMin + 10);
 
+  const wideBarContextText = isWideBar
+    ? ` (${formatMm(barWidthMm, safeUnits)} wide bar detected — 2D side-view foreshortening allowance applied: ${MTB_ATTACK_TARGETS.wideBarNote})`
+    : '';
+
   const checks = [
     {
       id: 'hip_offset',
-      label: 'Hip-to-BB Horizontal Offset',
+      label: 'Hip-to-BB Horizontal Offset (Flat Ground)',
       valueText: `${hipToBbMm > 0 ? '+' : ''}${formatMm(hipToBbMm, safeUnits)}`,
-      targetText: `${formatMm(-100, safeUnits)} to ${formatMm(-20, safeUnits)} (behind BB)`,
+      targetText: `${formatMm(hipMin, safeUnits)} to ${formatMm(hipMax, safeUnits)} (centered behind BB)`,
       status: hipStatus,
       detail:
-        hipToBbMm > -20
-          ? 'Hips are forward over the top tube — hinge hips further back and drop heels to stay centered on steep descents.'
-          : hipToBbMm < -100
-            ? 'Weight is very far back over the rear wheel — keep chest slightly lower over the stem for front-tire grip.'
-            : 'Centered athletic stance with hips cleanly behind the bottom bracket.'
+        hipToBbMm > hipMax
+          ? `Hips are forward over the top tube — hinge hips cleanly back behind the BB and drop heels. ${MTB_ATTACK_TARGETS.flatGroundNote}`
+          : hipToBbMm < hipMin
+            ? `Weight is slightly far back for flat ground — modern long-and-slack MTBs need centered weight for front-tire grip. ${MTB_ATTACK_TARGETS.flatGroundNote}`
+            : `Centered athletic stance with balanced front-tire traction. ${MTB_ATTACK_TARGETS.flatGroundNote}`
     },
     {
       id: 'elbow_flex',
       label: 'Standing Elbow Flexion',
       valueText: `${roundInt(m.elbow)}° ± 2°`,
-      targetText: '35°–65° bend',
+      targetText: `${elbowTarget.min}°–${elbowTarget.max}° bend`,
       status: elbowStatus,
-      detail: elbowLocked
-        ? 'Locked arms (< 20° bend) — reach may be too long or bars too low. Bend elbows out wide ("row/push-up" stance) or test a 10 mm shorter stem / +15 mm bar rise.'
+      detail: (elbowLocked
+        ? `Locked arms (< ${lockedBelow}° bend) — reach may be too long or bars too low. Bend elbows out wide ("row/push-up" stance) or test a ${formatMm(10, safeUnits)} shorter stem / +${formatMm(15, safeUnits)} bar rise.`
         : elbowStatus === 'optimal'
           ? 'Great active suspension in your arms — ready to absorb trail hits.'
-          : 'Slightly outside the 35°–65° athletic range — drop chest slightly and keep elbows wide.'
+          : `Slightly outside the ${elbowTarget.min}°–${elbowTarget.max}° athletic range — drop chest slightly and keep elbows wide.`) + wideBarContextText
     },
     {
       id: 'knee_flex',
@@ -918,12 +991,12 @@ export function analyzeMtbAttackPosition(
       id: 'bar_drop_context',
       label: `Saddle-to-Bar Drop Context (${profile.name})`,
       valueText: formatMmRange(profile.saddleBarDropRangeMm[0], profile.saddleBarDropRangeMm[1], safeUnits),
-      targetText: profile.id === 'mtb_xc' ? 'XC: bars below full saddle' : 'Trail: level to +30 mm rise',
+      targetText: profile.id === 'mtb_xc' ? 'XC: bars below full saddle' : `Trail: level to +${formatMm(30, safeUnits)} rise`,
       status: 'optimal',
       detail:
         profile.id === 'mtb_xc'
-          ? 'XC typical bar height sits 15–60 mm below full climbing saddle height for steep-climb front-wheel weighting.'
-          : 'Trail/Enduro bars typically sit from 15 mm below up to 30 mm above full saddle height for steep descending confidence.'
+          ? `XC typical bar height sits ${formatMmRange(15, 60, safeUnits)} below full climbing saddle height for steep-climb front-wheel weighting.`
+          : `Trail/Enduro bars typically sit from ${formatMm(15, safeUnits)} below up to ${formatMm(30, safeUnits)} above full saddle height for steep descending confidence.`
     }
   ];
 
@@ -946,6 +1019,8 @@ export function analyzeMtbAttackPosition(
     headline,
     metrics: m,
     hipToBbMm,
+    barWidthMm,
+    flatGroundNote: MTB_ATTACK_TARGETS.flatGroundNote,
     checks
   };
 }
@@ -1082,13 +1157,38 @@ export function computeComparison(beforeSession, afterSession, bikeType) {
     newlyFlagged: afterRisks.filter((id) => !beforeSet.has(id))
   };
 
+  // Left vs. Right Asymmetry Detection (auto-derived from session.side or facingRight)
+  const resolveSide = (s) =>
+    s?.side === 'left' || s?.side === 'right'
+      ? s.side
+      : typeof s?.facingRight === 'boolean'
+        ? (s.facingRight ? 'right' : 'left')
+        : null;
+  const beforeSide = resolveSide(beforeSession);
+  const afterSide = resolveSide(afterSession);
+  const isCrossSide = Boolean(beforeSide && afterSide && beforeSide !== afterSide);
+  const flaggedAsymmetry = isCrossSide
+    ? METRIC_KEYS.filter((k) => Math.abs(metrics[k].delta) >= 4).map((k) => ({
+        key: k,
+        label: profile.targets[k]?.label || k,
+        absDeltaDeg: round1(Math.abs(metrics[k].delta)),
+        deltaDeg: metrics[k].delta
+      }))
+    : [];
+
   return {
     scoreDelta,
     beforeScore: beforeScoreObj.score,
     afterScore: afterScoreObj.score,
     metrics,
     measurementsMm,
-    painRisks
+    painRisks,
+    asymmetry: {
+      isCrossSide,
+      beforeSide,
+      afterSide,
+      flagged: flaggedAsymmetry
+    }
   };
 }
 
@@ -1318,21 +1418,40 @@ export function computeDynamicSummary(
     : photoHeight * 0.22;
   const mmPerPx = calibration?.mmPerPx > 0 ? calibration.mmPerPx : 400 / Math.max(25, medianShinPx);
 
-  // Discard first & last 0.5 s for steady-state stroke extraction when clip >= 2.5 s
+  // Discard ramp-up & slow-down edges for steady-state stroke extraction:
+  // - Clips >= 5.5 s (8–10s solo capture): automatically trim first 2.0 s and last 1.0 s
+  // - Shorter 2.5–5.5 s clips: trim first 0.5 s and last 0.5 s
   const totalDur = series[series.length - 1].timeSec - series[0].timeSec;
   let steadyStart = 0;
   let steadyEnd = series.length - 1;
-  if (totalDur >= 2.5 && series.length >= 18) {
-    const tMin = series[0].timeSec + 0.5;
-    const tMax = series[series.length - 1].timeSec - 0.5;
+  let trimStartSec = 0;
+  let trimEndSec = 0;
+  if (totalDur >= 5.5 && series.length >= 30) {
+    trimStartSec = 2.0;
+    trimEndSec = 1.0;
+  } else if (totalDur >= 2.5 && series.length >= 18) {
+    trimStartSec = 0.5;
+    trimEndSec = 0.5;
+  }
+  if (trimStartSec > 0 || trimEndSec > 0) {
+    const tMin = series[0].timeSec + trimStartSec;
+    const tMax = series[series.length - 1].timeSec - trimEndSec;
     const sIdx = series.findIndex((s) => s.timeSec >= tMin);
     let eIdx = series.length - 1;
     while (eIdx > sIdx && series[eIdx].timeSec > tMax) eIdx--;
     if (sIdx >= 0 && eIdx - sIdx >= 8) {
       steadyStart = sIdx;
       steadyEnd = eIdx;
+    } else {
+      trimStartSec = 0;
+      trimEndSec = 0;
     }
   }
+
+  // Scale minimum peak spacing dynamically by effective sample rate so 30–60 fps clips don't split a single stroke
+  const dtAvg = totalDur / Math.max(1, series.length - 1);
+  const estFps = dtAvg > 0.005 ? 1 / dtAvg : 15;
+  const minPeakGapFrames = Math.max(4, Math.round(estFps * 0.32));
 
   const ankleSpan = Math.max(0, maxAnkleY - minAnkleY);
   const midAnkleY = minAnkleY + ankleSpan * 0.5;
@@ -1358,7 +1477,7 @@ export function computeDynamicSummary(
       for (let j = startIdx + 1; j <= endIdx; j++) {
         if (series[j].kneeFlex < series[bestExtIdx].kneeFlex) bestExtIdx = j;
       }
-      if (peakExtIndices.length === 0 || bestExtIdx - peakExtIndices[peakExtIndices.length - 1] >= 4) {
+      if (peakExtIndices.length === 0 || bestExtIdx - peakExtIndices[peakExtIndices.length - 1] >= minPeakGapFrames) {
         peakExtIndices.push(bestExtIdx);
       }
     } else {
@@ -1368,10 +1487,10 @@ export function computeDynamicSummary(
         if (series[j].kneeFlex > series[bestFlexIdx].kneeFlex) bestFlexIdx = j;
         if (series[j].hip < series[bestHipIdx].hip) bestHipIdx = j;
       }
-      if (peakFlexIndices.length === 0 || bestFlexIdx - peakFlexIndices[peakFlexIndices.length - 1] >= 4) {
+      if (peakFlexIndices.length === 0 || bestFlexIdx - peakFlexIndices[peakFlexIndices.length - 1] >= minPeakGapFrames) {
         peakFlexIndices.push(bestFlexIdx);
       }
-      if (minHipTdcIndices.length === 0 || bestHipIdx - minHipTdcIndices[minHipTdcIndices.length - 1] >= 4) {
+      if (minHipTdcIndices.length === 0 || bestHipIdx - minHipTdcIndices[minHipTdcIndices.length - 1] >= minPeakGapFrames) {
         minHipTdcIndices.push(bestHipIdx);
       }
     }
@@ -1421,7 +1540,7 @@ export function computeDynamicSummary(
       currF >= prevF &&
       currF >= nextF &&
       (forwardSpan < 0.02 || currF >= kopsFrontFloor) &&
-      (threeOclockIndices.length === 0 || i - threeOclockIndices[threeOclockIndices.length - 1] >= 4)
+      (threeOclockIndices.length === 0 || i - threeOclockIndices[threeOclockIndices.length - 1] >= minPeakGapFrames)
     ) {
       threeOclockIndices.push(i);
     }
@@ -1437,6 +1556,45 @@ export function computeDynamicSummary(
     series[idx].kneeFlex > series[best].kneeFlex ? idx : best,
     peakFlexIndices[0]
   );
+
+  // Sub-frame 3-point parabolic peak interpolation around (idx-1, idx, idx+1)
+  // Recovers the true continuous extremum even between discrete 15–30 fps frames!
+  const parabolicPeak = (idx, key, wantMin = true) => {
+    const y0 = series[idx]?.[key];
+    if (!Number.isFinite(y0)) return 0;
+    if (idx <= 0 || idx >= series.length - 1) return y0;
+    const ym = series[idx - 1]?.[key];
+    const yp = series[idx + 1]?.[key];
+    if (!Number.isFinite(ym) || !Number.isFinite(yp)) return y0;
+    const denom = ym - 2 * y0 + yp;
+    // Convex parabola for minimum (denom > 0), concave for maximum (denom < 0)
+    if (wantMin && denom > 1e-4 && ym >= y0 && yp >= y0) {
+      const offset = 0.5 * (ym - yp) / denom;
+      if (Math.abs(offset) <= 0.55) {
+        const yVertex = y0 - ((ym - yp) * (ym - yp)) / (8 * denom);
+        return Math.max(0, Math.min(y0, yVertex));
+      }
+    } else if (!wantMin && denom < -1e-4 && ym <= y0 && yp <= y0) {
+      const offset = 0.5 * (ym - yp) / denom;
+      if (Math.abs(offset) <= 0.55) {
+        const yVertex = y0 - ((ym - yp) * (ym - yp)) / (8 * denom);
+        return Math.max(y0, Math.min(180, yVertex));
+      }
+    }
+    return y0;
+  };
+
+  // Sub-frame peak extension per steady revolution + stroke-to-stroke SD repeatability
+  const peakExtPerStroke = peakExtIndices.map((idx) => parabolicPeak(idx, 'kneeFlex', true));
+  const peakExtMean = round1(peakExtPerStroke.reduce((a, b) => a + b, 0) / Math.max(1, peakExtPerStroke.length));
+  let peakExtSdDeg = null;
+  if (peakExtPerStroke.length >= 2) {
+    const variance =
+      peakExtPerStroke.reduce((acc, v) => acc + (v - peakExtMean) * (v - peakExtMean), 0) /
+      (peakExtPerStroke.length - 1);
+    peakExtSdDeg = round1(Math.sqrt(Math.max(0, variance)));
+  }
+  const highTrackingNoise = Boolean(Number.isFinite(peakExtSdDeg) && peakExtSdDeg > 2.5);
 
   // Live cadence (RPM) from interval between steady peak-extension strokes
   let cadenceRpm = null;
@@ -1488,6 +1646,10 @@ export function computeDynamicSummary(
     const sum = indices.reduce((acc, idx) => acc + (series[idx]?.[key] ?? 0), 0);
     return round1(sum / Math.max(1, indices.length));
   };
+  const avgParabolic = (indices, key, wantMin) => {
+    const sum = indices.reduce((acc, idx) => acc + parabolicPeak(idx, key, wantMin), 0);
+    return round1(sum / Math.max(1, indices.length));
+  };
   const steadySlice = series.slice(steadyStart, steadyEnd + 1);
   const meanSteady = (key) => {
     const sum = steadySlice.reduce((acc, s) => acc + (s[key] ?? 0), 0);
@@ -1495,15 +1657,15 @@ export function computeDynamicSummary(
   };
 
   const bdcMetrics = {
-    kneeFlex: avgMetric(peakExtIndices, 'kneeFlex'),
+    kneeFlex: peakExtMean,
     torso: avgMetric(peakExtIndices, 'torso'),
     shoulder: avgMetric(peakExtIndices, 'shoulder'),
     elbow: avgMetric(peakExtIndices, 'elbow'),
     hip: avgMetric(peakExtIndices, 'hip')
   };
   const tdcMetrics = {
-    kneeFlex: avgMetric(peakFlexIndices, 'kneeFlex'),
-    hip: avgMetric(minHipTdcIndices, 'hip')
+    kneeFlex: avgParabolic(peakFlexIndices, 'kneeFlex', false),
+    hip: avgParabolic(minHipTdcIndices, 'hip', true)
   };
   const overallMetrics = {
     kneeFlex: bdcMetrics.kneeFlex,
@@ -1555,14 +1717,22 @@ export function computeDynamicSummary(
   const strokeCount = peakExtIndices.length;
   const minTdcHip = dynTargets.hipClosedTdc?.min ?? 48;
 
-  // Dynamic clinical alerts (fully aligned with Phase 1–2 rules)
+  // Dynamic clinical alerts (fully aligned with Phase 1–2 + v5.1 SD repeatability rules)
   const alerts = [];
+  if (highTrackingNoise) {
+    alerts.push({
+      code: 'DYN_HIGH_SD',
+      severity: 'borderline',
+      title: `Noisy tracking / unsteady cadence (Peak Ext SD ${peakExtSdDeg.toFixed(1)}° > 2.5°)`,
+      detail: 'Peak knee extension varied noticeably between pedal strokes. Check the waveform plot below for spikes, verify pins, or re-film with brighter side lighting and steady cadence.'
+    });
+  }
   if (bdcMetrics.kneeFlex < kneeTg.min) {
     alerts.push({
       code: 'DYN_KNEE_TOO_STRAIGHT',
       severity: 'adjust',
       title: `Peak leg extension too straight (${roundInt(bdcMetrics.kneeFlex)}° ± 2° < ${kneeTg.min}° target)`,
-      detail: `Averaged across ${strokeCount} steady revolutions, over-extending strains hamstrings and drives pelvic rocking. Lower saddle in 3–5 mm stages.`,
+      detail: `Sub-frame interpolated across ${strokeCount} steady revolutions, over-extending strains hamstrings and drives pelvic rocking. Lower saddle in 3–5 mm stages.`,
       painId: 'knee_back'
     });
   } else if (bdcMetrics.kneeFlex > kneeTg.max) {
@@ -1570,7 +1740,7 @@ export function computeDynamicSummary(
       code: 'DYN_KNEE_TOO_BENT',
       severity: 'adjust',
       title: `Peak leg extension too flexed (${roundInt(bdcMetrics.kneeFlex)}° ± 2° > ${kneeTg.max}° target)`,
-      detail: `Averaged across ${strokeCount} steady revolutions, excessive knee bend raises patellar stress. Raise saddle in 3–5 mm stages.`,
+      detail: `Sub-frame interpolated across ${strokeCount} steady revolutions, excessive knee bend raises patellar stress. Raise saddle in 3–5 mm stages.`,
       painId: 'knee_front'
     });
   } else if (maskedHighSaddle) {
@@ -1648,6 +1818,12 @@ export function computeDynamicSummary(
     bikeType,
     frameCount: series.length,
     strokeCount,
+    peakExtSdDeg,
+    highTrackingNoise,
+    peakExtIndices,
+    steadyStart,
+    steadyEnd,
+    trimWindowSec: { start: trimStartSec, end: trimEndSec },
     cadenceRpm,
     mmPerPx,
     kopsOffsetMm,

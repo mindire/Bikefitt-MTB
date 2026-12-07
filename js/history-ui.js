@@ -11,14 +11,14 @@
  * - Versioned JSON Backup Export & Import (schema-validated)
  */
 
-import { BIKE_PROFILES, PAIN_BY_ID } from './kb.js?v=24';
-import { computeComparison, METRIC_KEYS } from './biomechanics.js?v=24';
+import { BIKE_PROFILES, PAIN_BY_ID } from './kb.js?v=25';
+import { computeComparison, METRIC_KEYS } from './biomechanics.js?v=25';
 import { createSampleBeforeAfterPair } from './demo-generator.js';
 import { formatCm, formatDeltaMm, formatMm } from './units.js';
 import {
   renderGhostOverlayCanvas,
   renderSessionSkeletonCanvas
-} from './canvas-editor.js?v=24';
+} from './canvas-editor.js?v=25';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -209,6 +209,7 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
           mtbMetaParts.push('Hardtail');
         }
         if (bike.crankLengthMm) mtbMetaParts.push(`${bike.crankLengthMm}mm crank`);
+        if (bike.barWidthMm) mtbMetaParts.push(`${formatMm(bike.barWidthMm, units)} bar`);
         if (bike.dropperPost) mtbMetaParts.push('Dropper');
         const metaLine = mtbMetaParts.length ? ` · ${mtbMetaParts.join(' · ')}` : '';
         return `
@@ -302,16 +303,25 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
 
     const units = getUnits();
 
-    // Populate selectors
+    // Populate selectors with L/R side tags so riders can intentionally compare Left vs. Right
     const optionsHtml = bikeSessions
-      .map(
-        (s) =>
-          `<option value="${escapeHtml(s.id)}">${escapeHtml(
-            localizeLabelUnits(s.label || 'Session', units)
-          )} (${escapeHtml(String(s.tag || 'check').toUpperCase())} · ${
-            typeof s.fitScore === 'number' ? Math.round(s.fitScore) : '--'
-          })</option>`
-      )
+      .map((s) => {
+        const sSide =
+          s.side === 'left' || s.side === 'right'
+            ? s.side === 'left'
+              ? ' · L'
+              : ' · R'
+            : typeof s.facingRight === 'boolean'
+              ? s.facingRight
+                ? ' · R'
+                : ' · L'
+              : '';
+        return `<option value="${escapeHtml(s.id)}">${escapeHtml(
+          localizeLabelUnits(s.label || 'Session', units)
+        )} (${escapeHtml(String(s.tag || 'check').toUpperCase())}${sSide} · ${
+          typeof s.fitScore === 'number' ? Math.round(s.fitScore) : '--'
+        })</option>`;
+      })
       .join('');
 
     els.beforeSelect.innerHTML = optionsHtml;
@@ -335,19 +345,35 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
     els.sideGrid.classList.toggle('vf-hidden', compareMode !== 'side');
     els.overlayStage.classList.toggle('vf-hidden', compareMode !== 'overlay');
 
-    // Score delta banner (lead with signed delta so screen readers & delta parsers read it first)
+    // Score delta banner + Left vs. Right Asymmetry Check banner
     const sd = Math.round(cmp.scoreDelta);
     const deltaCls = sd > 0 ? 'vf-delta-pill--pos' : sd < 0 ? 'vf-delta-pill--neg' : 'vf-delta-pill--neutral';
+    const asym = cmp.asymmetry;
+    const asymBannerHtml = asym?.isCrossSide
+      ? asym.flagged.length > 0
+        ? `<div class="vf-pain-adj-card" style="width:100%;border-left:4px solid var(--color-warning);margin-top:0.45rem;">
+            <strong>Left vs. Right Asymmetry Detected (≥ 4° L/R delta)</strong>
+            <div class="vf-card-subtitle">${escapeHtml(
+              asym.flagged.map((f) => `${f.label}: ${f.absDeltaDeg.toFixed(1)}°`).join(' · ')
+            )} — Check cleat fore-aft symmetry, saddle twist, or rear-view pelvic rotation before adding shims.</div>
+          </div>`
+        : `<div class="vf-pain-adj-card" style="width:100%;border-left:4px solid var(--color-accent);margin-top:0.45rem;">
+            <strong>Left vs. Right Symmetry Check (${escapeHtml(asym.beforeSide.toUpperCase())} vs ${escapeHtml(asym.afterSide.toUpperCase())})</strong>
+            <div class="vf-card-subtitle">All 5 angles are within &lt; 4° side-to-side — clean left/right symmetry.</div>
+          </div>`
+      : '';
+
     els.scoreDelta.innerHTML = `
       <span class="vf-delta-pill ${deltaCls} vf-mono vf-tabular">
         ${signPrefix(sd)}${Math.abs(sd)} pts
       </span>
       <div>
-        <div class="vf-card-subtitle">Fit Score Change</div>
+        <div class="vf-card-subtitle">${asym?.isCrossSide ? 'Left vs. Right Side Comparison' : 'Fit Score Change'}</div>
         <div class="vf-card-title vf-mono vf-tabular">
           ${Math.round(cmp.beforeScore)} → ${Math.round(cmp.afterScore)}
         </div>
       </div>
+      ${asymBannerHtml}
     `;
 
     // 5-Angle Delta Table + Physical Measurement Deltas
@@ -402,8 +428,8 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
         <thead>
           <tr>
             <th>Metric</th>
-            <th>Before</th>
-            <th>After</th>
+            <th>${asym?.isCrossSide ? escapeHtml(asym.beforeSide.toUpperCase()) : 'Before'}</th>
+            <th>${asym?.isCrossSide ? escapeHtml(asym.afterSide.toUpperCase()) : 'After'}</th>
             <th>Delta</th>
             <th>Status</th>
           </tr>
@@ -486,12 +512,18 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
     if (sagInput && isMtb && !sagInput.dataset.touched) {
       sagInput.value = els.newBikeType.value === 'mtb_xc' ? '22' : '28';
     }
+    const barInput = document.getElementById('garage-bike-bar-width');
+    if (barInput && isMtb && !barInput.dataset.touched) {
+      barInput.value = els.newBikeType.value === 'mtb_xc' ? '740' : '780';
+    }
   };
   if (els.newBikeType) {
     els.newBikeType.addEventListener('change', syncMtbFormVisibility);
   }
   const sagEl = document.getElementById('garage-bike-sag');
   if (sagEl) sagEl.addEventListener('input', () => { sagEl.dataset.touched = 'true'; });
+  const barEl = document.getElementById('garage-bike-bar-width');
+  if (barEl) barEl.addEventListener('input', () => { barEl.dataset.touched = 'true'; });
 
   if (els.confirmAddBikeBtn) {
     els.confirmAddBikeBtn.addEventListener('click', async () => {
@@ -512,6 +544,8 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
         if (Number.isFinite(trav) && trav > 0) payload.rearTravelMm = trav;
         const sag = parseFloat(document.getElementById('garage-bike-sag')?.value || '');
         if (Number.isFinite(sag) && sag >= 0) payload.sagPercent = sag;
+        const bw = parseFloat(document.getElementById('garage-bike-bar-width')?.value || '');
+        if (Number.isFinite(bw) && bw >= 600 && bw <= 860) payload.barWidthMm = bw;
         const dropper = document.getElementById('garage-bike-dropper');
         if (dropper) payload.dropperPost = Boolean(dropper.checked);
       }

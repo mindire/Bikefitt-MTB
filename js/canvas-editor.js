@@ -9,8 +9,8 @@
  * - Side-by-side & Ghost Skeleton Overlay renderers for Before/After comparison
  */
 
-import { BIKE_PROFILES, LANDMARK_META, LANDMARK_ORDER } from './kb.js?v=24';
-import { computeMetrics, evaluateStatus } from './biomechanics.js?v=24';
+import { BIKE_PROFILES, LANDMARK_META, LANDMARK_ORDER } from './kb.js?v=25';
+import { computeMetrics, evaluateStatus } from './biomechanics.js?v=25';
 
 const SKELETON_SEGMENTS = [
   ['ankle', 'knee'],
@@ -441,55 +441,84 @@ export function createCanvasEditor(canvas, callbacks = {}) {
       ctx.textAlign = 'left';
     }
 
-    // Bike-Plane Calibration overlay (Axle-to-Axle auto-level + scale, or Crank scale)
-    if (calibration && calibration.p1 && calibration.p2) {
-      const c1 = normToCanvas(calibration.p1);
-      const c2 = normToCanvas(calibration.p2);
+    // Bike-Plane Calibration overlay (Axles, Rim Diameter, Crank, and/or decoupled Floor Level)
+    if (calibration) {
       ctx.save();
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 2.5;
-      ctx.setLineDash([7, 4]);
-      ctx.beginPath();
-      ctx.moveTo(c1.x, c1.y);
-      ctx.lineTo(c2.x, c2.y);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      for (const [pt, tag] of [
-        [c1, calibration.mode === 'crank' ? 'BB' : 'Axle 1'],
-        [c2, calibration.mode === 'crank' ? 'Pedal' : 'Axle 2']
-      ]) {
+      const drawCalLine = (pA, pB, color, tagA, tagB, pillText) => {
+        if (!pA || !pB) return;
+        const c1 = normToCanvas(pA);
+        const c2 = normToCanvas(pB);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash([7, 4]);
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, 7, 0, Math.PI * 2);
-        ctx.fillStyle = '#0ea5e9';
-        ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = '#ffffff';
+        ctx.moveTo(c1.x, c1.y);
+        ctx.lineTo(c2.x, c2.y);
         ctx.stroke();
-        ctx.font = 'bold 10px ui-monospace, monospace';
-        ctx.fillStyle = '#e0f2fe';
-        ctx.fillText(tag, pt.x + 10, pt.y - 6);
+        ctx.setLineDash([]);
+        for (const [pt, tag] of [
+          [c1, tagA],
+          [c2, tagB]
+        ]) {
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 6.5, 0, Math.PI * 2);
+          ctx.fillStyle = color;
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = '#ffffff';
+          ctx.stroke();
+          ctx.font = 'bold 10px ui-monospace, monospace';
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillText(tag, pt.x + 9, pt.y - 5);
+        }
+        if (pillText) {
+          const midX = (c1.x + c2.x) / 2;
+          const midY = (c1.y + c2.y) / 2 - 12;
+          ctx.font = 'bold 11px ui-monospace, monospace';
+          const tw = ctx.measureText(pillText).width + 14;
+          ctx.fillStyle = 'rgba(10, 14, 12, 0.88)';
+          drawRoundedRect(ctx, midX - tw / 2, midY - 12, tw, 20, 6);
+          ctx.fill();
+          ctx.fillStyle = color;
+          ctx.textAlign = 'center';
+          ctx.fillText(pillText, midX, midY + 2);
+          ctx.textAlign = 'left';
+        }
+      };
+
+      const sMode = calibration.scaleMode || calibration.mode;
+      const hasScaleLine = Boolean((calibration.scaleP1 || calibration.p1) && calibration.mmPerPx > 0);
+      const hasSeparateLevel = Boolean(
+        calibration.hasAutoLevel &&
+          calibration.levelP1 &&
+          calibration.levelP2 &&
+          (calibration.mode === 'level' || String(calibration.mode).includes('+level'))
+      );
+
+      if (hasScaleLine) {
+        const sP1 = calibration.scaleP1 || calibration.p1;
+        const sP2 = calibration.scaleP2 || calibration.p2;
+        const tA = sMode === 'crank' ? 'BB' : sMode === 'rim' ? 'Rim 1' : 'Axle 1';
+        const tB = sMode === 'crank' ? 'Pedal' : sMode === 'rim' ? 'Rim 2' : 'Axle 2';
+        const lbl =
+          sMode === 'axles' && calibration.hasAutoLevel
+            ? `Level ${calibration.tiltDeg > 0 ? '+' : ''}${calibration.tiltDeg.toFixed(1)}° · ${calibration.mmPerPx.toFixed(2)} mm/px`
+            : `Scale ${calibration.mmPerPx.toFixed(2)} mm/px`;
+        drawCalLine(sP1, sP2, '#38bdf8', tA, tB, lbl);
       }
-      const midX = (c1.x + c2.x) / 2;
-      const midY = (c1.y + c2.y) / 2 - 12;
-      const calLabel = calibration.hasAutoLevel
-        ? `Leveled ${calibration.tiltDeg > 0 ? '+' : ''}${calibration.tiltDeg.toFixed(1)}° · ${calibration.mmPerPx.toFixed(2)} mm/px`
-        : `Scale ${calibration.mmPerPx.toFixed(2)} mm/px`;
-      ctx.font = 'bold 11px ui-monospace, monospace';
-      const tw = ctx.measureText(calLabel).width + 14;
-      ctx.fillStyle = 'rgba(10, 14, 12, 0.86)';
-      drawRoundedRect(ctx, midX - tw / 2, midY - 12, tw, 20, 6);
-      ctx.fill();
-      ctx.fillStyle = '#7dd3fc';
-      ctx.textAlign = 'center';
-      ctx.fillText(calLabel, midX, midY + 2);
-      ctx.textAlign = 'left';
+
+      if (hasSeparateLevel) {
+        const lvlLbl = `Floor ${calibration.tiltDeg > 0 ? '+' : ''}${calibration.tiltDeg.toFixed(1)}°`;
+        drawCalLine(calibration.levelP1, calibration.levelP2, '#2fb373', 'Floor 1', 'Floor 2', lvlLbl);
+      }
       ctx.restore();
-    } else if (calPendingPoints.length === 1) {
+    }
+    if (calPendingPoints.length === 1) {
       const c1 = normToCanvas(calPendingPoints[0]);
       ctx.save();
       ctx.beginPath();
       ctx.arc(c1.x, c1.y, 8, 0, Math.PI * 2);
-      ctx.fillStyle = '#0ea5e9';
+      ctx.fillStyle = calMode === 'level' ? '#2fb373' : '#0ea5e9';
       ctx.fill();
       ctx.lineWidth = 2;
       ctx.strokeStyle = '#ffffff';
@@ -607,7 +636,7 @@ export function createCanvasEditor(canvas, callbacks = {}) {
       render();
     },
     startCalibration(mode, onComplete) {
-      calMode = mode === 'crank' ? 'crank' : 'axles';
+      calMode = ['axles', 'rim', 'crank', 'level'].includes(mode) ? mode : 'axles';
       calPendingPoints = [];
       calCompleteCb = onComplete;
       canvas.style.cursor = 'crosshair';

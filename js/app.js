@@ -20,7 +20,7 @@ import {
   STATIC_VS_DYNAMIC_NOTE,
   getDisciplineTargets,
   getPhotoProtocol
-} from './kb.js?v=24';
+} from './kb.js?v=25';
 import {
   cmToInputValue,
   formatCm,
@@ -41,14 +41,15 @@ import {
   evaluateStatus,
   extractPainRisks,
   generateRecommendations,
+  mergeBikeCalibration,
   mirrorLandmarks
-} from './biomechanics.js?v=24';
+} from './biomechanics.js?v=25';
 import { createDemoRider, getDefaultLandmarks } from './demo-generator.js';
 import { POSE_STATES, createPoseService } from './pose-service.js?v=21';
-import { compressPhotoForStorage, storage } from './storage.js?v=24';
-import { createCanvasEditor, loadNormalizedImage } from './canvas-editor.js?v=24';
-import { createCameraController } from './camera.js?v=22';
-import { createHistoryController } from './history-ui.js?v=24';
+import { compressPhotoForStorage, storage } from './storage.js?v=25';
+import { createCanvasEditor, loadNormalizedImage } from './canvas-editor.js?v=25';
+import { createCameraController } from './camera.js?v=25';
+import { createHistoryController } from './history-ui.js?v=25';
 import {
   analyzeCapturedFrames,
   analyzeRearViewFile,
@@ -57,8 +58,9 @@ import {
   createDynamicDemoClip,
   drawAngleGraph,
   drawDynamicFrame,
+  drawSanityWaveform,
   refineYellowTapeMarkers
-} from './video-analyzer.js?v=24';
+} from './video-analyzer.js?v=25';
 import {
   renderInteractivePainMap,
   renderPainZoneSvg,
@@ -391,30 +393,66 @@ function updateMtbContextUi() {
 }
 
 function recomputeDynamicSummary() {
-  if (!state.dynamicClip?.frames?.length) return;
-  state.dynamicClip.summary = computeDynamicSummary(
-    state.dynamicClip.frames,
+  const clip = state.dynamicClip;
+  if (!clip?.frames?.length) return;
+  const srcFrames = clip.denseFrames?.length ? clip.denseFrames : clip.frames;
+  const summary = computeDynamicSummary(
+    srcFrames,
     state.bikeType,
-    state.dynamicClip.width,
-    state.dynamicClip.height,
-    state.dynamicClip.facingRight,
+    clip.width,
+    clip.height,
+    clip.facingRight,
     state.calibration
   );
-  renderDynamicMetricsStrip(state.dynamicClip);
+  if (summary && clip.denseFrames?.length) {
+    const mapToKeyframe = (denseIdx) => {
+      const t = srcFrames[denseIdx]?.timeSec ?? 0;
+      let best = 0;
+      let bestDt = Infinity;
+      for (let i = 0; i < clip.frames.length; i++) {
+        const dt = Math.abs(clip.frames[i].timeSec - t);
+        if (dt < bestDt) { bestDt = dt; best = i; }
+      }
+      return best;
+    };
+    summary.scrubberBdcIndex = mapToKeyframe(summary.bdcIndex);
+    summary.scrubberTdcIndex = mapToKeyframe(summary.tdcIndex);
+    summary.scrubberThreeOclockIndex = mapToKeyframe(summary.threeOclockIndex);
+  }
+  clip.summary = summary;
+  renderDynamicMetricsStrip(clip);
 }
 
 function updateCalibrationUi() {
   const statusEl = document.getElementById('cal-status-text');
+  const readoutEl = document.getElementById('cal-readout-pill');
   const clearBtn = document.getElementById('cal-clear-btn');
+  const cal = state.calibration;
+  if (readoutEl) {
+    const scaleTxt = cal?.mmPerPx > 0 ? `${cal.mmPerPx.toFixed(2)} mm/px` : 'Est.';
+    const tiltTxt = cal?.hasAutoLevel ? `${cal.tiltDeg > 0 ? '+' : ''}${cal.tiltDeg.toFixed(1)}°` : '0.0°';
+    readoutEl.textContent = `Scale: ${scaleTxt} · Floor tilt: ${tiltTxt}`;
+    readoutEl.className = `vf-badge ${cal ? 'vf-badge--accent' : 'vf-badge--muted'} vf-mono vf-tabular`;
+  }
   if (!statusEl) return;
-  if (state.calibration) {
-    const cal = state.calibration;
-    statusEl.innerHTML = cal.hasAutoLevel
-      ? `<strong style="color:var(--color-accent);">Bike-Plane Calibrated:</strong> Auto-leveled ${cal.tiltDeg > 0 ? '+' : ''}${cal.tiltDeg.toFixed(1)}° · ${cal.mmPerPx.toFixed(2)} mm/px (${cal.referenceMm} mm wheelbase)`
-      : `<strong style="color:var(--color-accent);">Crank Scale Calibrated:</strong> ${cal.mmPerPx.toFixed(2)} mm/px (${cal.referenceMm} mm crank)`;
+  if (cal) {
+    const parts = [];
+    if (cal.hasAutoLevel) {
+      parts.push(`Auto-leveled ${cal.tiltDeg > 0 ? '+' : ''}${cal.tiltDeg.toFixed(1)}°`);
+    }
+    if (cal.mmPerPx > 0) {
+      const src =
+        cal.scaleMode === 'rim' || cal.mode === 'rim'
+          ? `${cal.referenceMm} mm rim`
+          : cal.scaleMode === 'crank' || cal.mode === 'crank'
+            ? `${cal.referenceMm} mm crank`
+            : `${cal.referenceMm} mm wheelbase`;
+      parts.push(`${cal.mmPerPx.toFixed(2)} mm/px (${src})`);
+    }
+    statusEl.innerHTML = `<strong style="color:var(--color-accent);">Bike-Plane Calibrated:</strong> ${parts.join(' · ')}`;
     if (clearBtn) clearBtn.classList.remove('vf-hidden');
   } else {
-    statusEl.innerHTML = 'Optional: tap <strong>Calibrate Axles</strong> (Rear → Front Axle) to auto-level floor tilt &amp; measure true mm.';
+    statusEl.innerHTML = 'Optional: tap <strong>Wheel Rim</strong> (no spec lookup), <strong>Axles</strong>, or <strong>Floor Level</strong> (trainers/spin).';
     if (clearBtn) clearBtn.classList.add('vf-hidden');
   }
 }
@@ -847,7 +885,8 @@ function getActiveReportContext(unitsOverride) {
         state.photoHeight,
         state.facingRight,
         state.calibration,
-        units
+        units,
+        { barWidthMm: bikeMeta?.barWidthMm }
       )
     : null;
 
@@ -888,13 +927,15 @@ function getActiveReportContext(unitsOverride) {
   const confidence = computeFitConfidence({
     isDynamic,
     strokeCount: dyn?.strokeCount || 0,
+    peakExtSdDeg: dyn?.peakExtSdDeg ?? null,
     calibration: state.calibration,
     usedTapeSnap: Boolean(state.usedTapeSnap || Object.values(state.landmarks || {}).some((l) => l?.tapeLocked)),
     userAdjusted: Boolean(state.userOverridden)
   });
 
   // For saving sessions from a dynamic clip, always store the representative Peak Extension frame & landmarks
-  const bdcFrame = isDynamic ? clip.frames?.[dyn.bdcIndex] || clip.frames?.[0] : null;
+  const bdcFrameIdx = isDynamic ? (dyn.scrubberBdcIndex ?? dyn.bdcIndex) : 0;
+  const bdcFrame = isDynamic ? clip.frames?.[bdcFrameIdx] || clip.frames?.[0] : null;
   const representativeImage = bdcFrame?.image || state.photoImage;
   const representativeLandmarks = bdcFrame?.landmarks || state.landmarks;
 
@@ -917,7 +958,7 @@ function renderReport() {
   const { profile, isDynamic, isMtbAttack, attackReport, dyn, metrics, scoreObj, recs, confidence } =
     getActiveReportContext();
 
-  // Score ring + unified headline
+  // Score ring + unified headline + top Hero Measurement Confidence badge
   const ring = document.getElementById('score-ring');
   const circ = 2 * Math.PI * 26;
   if (ring) {
@@ -927,6 +968,12 @@ function renderReport() {
   const scoreValEl = document.getElementById('fit-score-value');
   if (scoreValEl) scoreValEl.textContent = String(scoreObj.score);
 
+  const heroConfEl = document.getElementById('hero-confidence-badge');
+  if (heroConfEl) {
+    heroConfEl.textContent = `Confidence: ${confidence.level} (${confidence.score}/100)`;
+    heroConfEl.className = `vf-badge ${confidence.badgeClass} vf-mono`;
+  }
+
   const headlineEl = document.getElementById('fit-score-headline');
   if (headlineEl) headlineEl.textContent = scoreObj.headline;
 
@@ -935,7 +982,7 @@ function renderReport() {
     const modeTag = isMtbAttack
       ? 'MTB Standing Attack Position'
       : isDynamic
-        ? `Dynamic Video (${dyn.frameCount} frames · ${dyn.strokeCount || 1} steady ${dyn.strokeCount === 1 ? 'rev' : 'revs'})`
+        ? `Dynamic Video (${dyn.frameCount} samples · ${dyn.strokeCount || 1} steady ${dyn.strokeCount === 1 ? 'rev' : 'revs'})`
         : 'Static 6 o’clock Photo';
     bikeLabelEl.textContent = `${profile.name} · ${modeTag} · ${state.units === 'metric' ? 'Metric (mm)' : 'Imperial (in)'}`;
   }
@@ -956,7 +1003,7 @@ function renderReport() {
       <div class="vf-row-between vf-wrap">
         <div>
           <strong style="font-size:0.86rem;">Capture Quality &amp; Fit Confidence</strong>
-          <div class="vf-card-subtitle">Scores dynamic capture, steady revolutions, axle auto-level, tape/loupe check &amp; scale.</div>
+          <div class="vf-card-subtitle">Scores dynamic capture, steady revolutions, repeatability SD, floor/axle level, tape/loupe check &amp; scale.</div>
         </div>
         <span class="vf-badge ${confidence.badgeClass} vf-mono">${escapeHtml(confidence.level)} (${confidence.score}/100)</span>
       </div>
@@ -1036,10 +1083,14 @@ function renderReport() {
   // Clinical Static vs Dynamic Note
   const noteEl = document.getElementById('static-dynamic-note');
   if (noteEl) {
+    const trimLabel =
+      dyn?.trimWindowSec?.start > 0
+        ? `trimming first ${dyn.trimWindowSec.start}s & last ${dyn.trimWindowSec.end}s`
+        : 'steady revolutions';
     noteEl.textContent = isMtbAttack
-      ? 'MTB Standing Attack Position evaluates descending balance with dropper down and pedals level (3 & 9 o’clock). Switch back to Seated Pedaling in Step 1 for saddle height & pedaling kinematics.'
+      ? `${attackReport?.flatGroundNote || 'Flat-ground neutral attack pose — on steep descents, hinge lower at the hips rather than hanging behind the rear axle.'} Switch back to Seated Pedaling in Step 1 for saddle height & pedaling kinematics.`
       : isDynamic
-        ? `Synthesized across ${dyn.frameCount} frames (${dyn.strokeCount || 1} steady revolutions, trimming first/last 0.5 s): peak leg extension (~140°–200°), TDC peak flexion & min closed hip, foot pitch & ankling delta, and bike-relative hip bounce (mm). ${STATIC_VS_DYNAMIC_NOTE}`
+        ? `Synthesized across ${dyn.frameCount} samples (${dyn.strokeCount || 1} steady revolutions, ${trimLabel}): parabolic sub-frame peak extension, TDC peak flexion & min closed hip, foot pitch & ankling delta, and bike-relative hip bounce. ${STATIC_VS_DYNAMIC_NOTE}`
         : STATIC_VS_DYNAMIC_NOTE;
   }
 
@@ -1101,12 +1152,15 @@ function renderReport() {
       .join('');
   }
 
-  // Dynamic Video Clinical Alerts (v5.0: Peak Ext, TDC Knee/Hip, Masked High Saddle, Ankling Delta, Bike-Relative Bounce mm, Informational KOPS mm)
+  // Dynamic Video Clinical Alerts + Tracking Waveform Sanity Plot
   const dynAlertsCard = document.getElementById('dynamic-alerts-card');
   const dynAlertsList = document.getElementById('dynamic-alerts-list');
   if (dynAlertsCard && dynAlertsList) {
     if (dyn && !isMtbAttack) {
       dynAlertsCard.classList.remove('vf-hidden');
+      const wfCanvas = document.getElementById('step3-waveform-canvas');
+      if (wfCanvas) requestAnimationFrame(() => drawSanityWaveform(wfCanvas, dyn));
+
       const alertItems = dyn.alerts.length
         ? dyn.alerts
             .map(
@@ -1120,6 +1174,9 @@ function renderReport() {
             .join('')
         : `<div class="vf-pain-adj-card"><strong>Smooth Dynamic Pedal Stroke</strong><div class="vf-card-subtitle">Peak leg extension, TDC hip clearance, foot pitch, ankling delta (&lt;20°), and bike-relative hip bounce (&lt;${formatMm(10, state.units)}) are all within clinical targets.</div></div>`;
       const rpmBadge = dyn.cadenceRpm ? `<span class="vf-badge vf-badge--muted vf-mono">${dyn.cadenceRpm} RPM</span>` : '';
+      const sdBadge = Number.isFinite(dyn.peakExtSdDeg)
+        ? `<span class="vf-badge ${dyn.highTrackingNoise ? 'vf-badge--warning' : 'vf-badge--success'} vf-mono">Stroke SD: ${dyn.peakExtSdDeg.toFixed(1)}°</span>`
+        : '';
       const kopsVal = Number.isFinite(dyn.kopsOffsetMm)
         ? `${dyn.kopsOffsetMm > 0 ? '+' : ''}${formatMm(dyn.kopsOffsetMm, state.units)} ${dyn.kopsOffsetMm >= 0 ? 'fwd' : 'back'}`
         : 'N/A';
@@ -1129,6 +1186,7 @@ function renderReport() {
       dynAlertsList.innerHTML = `
         <div class="vf-row vf-wrap">
           <span class="vf-badge vf-badge--accent vf-mono">Peak Ext: ${Math.round(dyn.bdcMetrics.kneeFlex)}° (${dyn.strokeCount || 1} revs)</span>
+          ${sdBadge}
           <span class="vf-badge vf-badge--muted vf-mono">TDC Knee: ${Math.round(dyn.tdcMetrics.kneeFlex)}°</span>
           <span class="vf-badge vf-badge--muted vf-mono">Min TDC Hip: ${Math.round(dyn.tdcMetrics.hip)}°</span>
           <span class="vf-badge ${dyn.maskedHighSaddle || dyn.hasHeelDrop ? 'vf-badge--warning' : 'vf-badge--muted'} vf-mono">Foot Pitch: ${pitchTxt}</span>
@@ -1303,35 +1361,64 @@ function renderDynamicView({ lightweight = false } = {}) {
   const scrubber = document.getElementById('vid-scrubber');
   const readout = document.getElementById('vid-frame-readout');
 
-  drawAngleGraph(graphCanvas, clip.summary, idx);
+  drawAngleGraph(graphCanvas, clip.summary, idx, clip.frames.length);
 
   if (scrubber) {
     scrubber.max = String(Math.max(0, clip.frames.length - 1));
     scrubber.value = String(idx);
   }
   if (readout) {
+    const bdcScrub = clip.summary?.scrubberBdcIndex ?? clip.summary?.bdcIndex;
+    const tdcScrub = clip.summary?.scrubberTdcIndex ?? clip.summary?.tdcIndex;
+    const threeScrub = clip.summary?.scrubberThreeOclockIndex ?? clip.summary?.threeOclockIndex;
     const tag =
-      idx === clip.summary?.bdcIndex
+      idx === bdcScrub
         ? ' · Peak Ext'
-        : idx === clip.summary?.tdcIndex
+        : idx === tdcScrub
           ? ' · Peak Flex'
-          : idx === clip.summary?.threeOclockIndex
+          : idx === threeScrub
             ? " · 3 o'clock"
             : '';
-    readout.textContent = `${idx + 1}/${clip.frames.length}${tag}`;
+    const denseSuffix = clip.denseFrames?.length ? ` (${clip.denseFrames.length} @ ${clip.denseFps || 30}Hz)` : '';
+    readout.textContent = `${idx + 1}/${clip.frames.length}${denseSuffix}${tag}`;
   }
 }
 
 function activateDynamicClip(clip, bannerText) {
   stopDynamicPlayback();
   state.dynamicClip = clip;
-  state.calibration = null;
   state.userOverridden = false;
   state.usedTapeSnap = Boolean(
-    clip.frames?.some((f) => Object.values(f.landmarks || {}).some((l) => l?.tapeLocked))
+    (clip.denseFrames || clip.frames)?.some((f) => Object.values(f.landmarks || {}).some((l) => l?.tapeLocked))
   );
+
+  // If Solo Camera Studio recorded a phone roll angle (great for spin bikes / direct-drive trainers),
+  // pre-seed decoupled Floor Level calibration automatically!
+  if (Number.isFinite(clip.cameraRollDeg) && Math.abs(clip.cameraRollDeg) >= 0.4 && Math.abs(clip.cameraRollDeg) <= 15) {
+    const rollRad = (clip.cameraRollDeg * Math.PI) / 180;
+    state.calibration = {
+      mode: 'level',
+      p1: null,
+      p2: null,
+      levelP1: null,
+      levelP2: null,
+      scaleP1: null,
+      scaleP2: null,
+      scaleMode: null,
+      referenceMm: null,
+      distPx: null,
+      mmPerPx: null,
+      tiltRad: rollRad,
+      tiltDeg: clip.cameraRollDeg,
+      hasAutoLevel: true
+    };
+    recomputeDynamicSummary();
+  } else {
+    state.calibration = null;
+  }
   updateCalibrationUi();
-  const bdcIdx = clip.summary?.bdcIndex || 0;
+
+  const bdcIdx = clip.summary?.scrubberBdcIndex ?? clip.summary?.bdcIndex ?? 0;
   state.dynamicFrameIdx = bdcIdx;
 
   // Load the auto-detected Peak Extension keyframe into the main pin editor so user can fine-tune or save to History
@@ -1346,9 +1433,9 @@ function activateDynamicClip(clip, bannerText) {
   state.aiMeta = {
     status: 'SNAPPED_HIGH',
     mode: 'dynamic',
-    frameCount: clip.frames.length,
+    frameCount: clip.summary?.frameCount || clip.frames.length,
     bdcIndex: bdcIdx,
-    tdcIndex: clip.summary?.tdcIndex || 0,
+    tdcIndex: clip.summary?.scrubberTdcIndex ?? clip.summary?.tdcIndex ?? 0,
     hipBounceMm: clip.summary?.hipBounceMm || 0,
     hipBouncePct: clip.summary?.hipBouncePct || 0,
     ankleRangeDeg: clip.summary?.ankleRangeDeg || 0
@@ -1371,7 +1458,7 @@ async function handleVideoUpload(file) {
   try {
     const clip = await analyzeVideoFile(file, poseService, {
       fps: 15,
-      maxSeconds: 5,
+      maxSeconds: 10,
       bikeType: state.bikeType,
       enableTapeSnap,
       onProgress: (ratio, cur, total) => {
@@ -1382,9 +1469,11 @@ async function handleVideoUpload(file) {
       }
     });
     if (progWrap) progWrap.classList.add('vf-hidden');
+    const samples = clip.denseFrames?.length || clip.frames.length;
+    const rate = clip.denseFps || clip.fps;
     activateDynamicClip(
       clip,
-      `Dynamic ${clip.fps} fps AI analyzed ${clip.frames.length} frames (${clip.summary?.strokeCount || 1} steady revs) — auto-jumped to Peak Extension.`
+      `Dynamic ${rate} fps AI analyzed ${samples} samples (${clip.summary?.strokeCount || 1} steady revs) — auto-jumped to Peak Extension.`
     );
   } catch (err) {
     if (progWrap) progWrap.classList.add('vf-hidden');
@@ -1392,7 +1481,7 @@ async function handleVideoUpload(file) {
   }
 }
 
-async function handleLiveVideoFrames({ frames, width, height, fps }) {
+async function handleLiveVideoFrames({ frames, width, height, fps, cameraRollDeg = null }) {
   const progWrap = document.getElementById('video-progress-wrap');
   const progBar = document.getElementById('video-progress-bar');
   const progPct = document.getElementById('video-progress-pct');
@@ -1405,17 +1494,20 @@ async function handleLiveVideoFrames({ frames, width, height, fps }) {
       fps,
       bikeType: state.bikeType,
       enableTapeSnap,
+      cameraRollDeg,
       onProgress: (ratio, cur, total) => {
         const pct = Math.round(ratio * 100);
         if (progBar) progBar.style.width = `${pct}%`;
         if (progPct) progPct.textContent = `${pct}%`;
-        if (progTxt) progTxt.textContent = `Analyzing recorded frame ${cur}/${total} on-device…`;
+        if (progTxt) progTxt.textContent = `Analyzing keyframe ${cur}/${total} (+ 30 fps HSV fine pass)…`;
       }
     });
     if (progWrap) progWrap.classList.add('vf-hidden');
+    const samples = clip.denseFrames?.length || clip.frames.length;
+    const rate = clip.denseFps || clip.fps;
     activateDynamicClip(
       clip,
-      `Solo ${clip.fps} fps clip analyzed (${clip.frames.length} frames · ${clip.summary?.strokeCount || 1} steady revs) — auto-jumped to Peak Extension.`
+      `Solo ${rate} fps clip analyzed (${samples} samples · ${clip.summary?.strokeCount || 1} steady revs) — auto-jumped to Peak Extension.`
     );
   } catch (err) {
     if (progWrap) progWrap.classList.add('vf-hidden');
@@ -1433,6 +1525,19 @@ function showRearViewReport(report) {
   const lMm = Number.isFinite(report.leftKneeMm) ? report.leftKneeMm : 0;
   const rMm = Number.isFinite(report.rightKneeMm) ? report.rightKneeMm : 0;
   const kneeTag = (mm) => (mm > 18 ? 'Valgus (In)' : mm < -18 ? 'Varus (Out)' : 'Neutral');
+  const rollBanner =
+    report.rollSource && report.rollSource !== 'none'
+      ? `<div class="vf-pain-adj-card" style="border-left:4px solid var(--color-accent);">
+          <strong>Camera Roll Auto-Canceled (${report.appliedRollDeg > 0 ? '+' : ''}${report.appliedRollDeg.toFixed(1)}°)</strong>
+          <div class="vf-card-subtitle">Rotated out via ${report.rollSource === 'seatpost_dots' ? '2 seatpost tape dots' : 'phone gravity roll sensor'} before measuring pelvic rock &amp; Valgus/Varus.</div>
+        </div>`
+      : '';
+  const spinBanner = report.spinQFactorNote
+    ? `<div class="vf-pain-adj-card" style="border-left:4px solid var(--color-accent);">
+        <strong>Indoor / Spin Bike Stance Context</strong>
+        <div class="vf-card-subtitle">${escapeHtml(report.spinQFactorNote)}</div>
+      </div>`
+    : '';
 
   body.innerHTML = `
     <div class="vf-live-angles">
@@ -1452,6 +1557,7 @@ function showRearViewReport(report) {
         <span class="vf-card-subtitle">${kneeTag(rMm)}</span>
       </div>
     </div>
+    ${rollBanner}
     ${report.findings
       .map(
         (f) => `
@@ -1462,6 +1568,7 @@ function showRearViewReport(report) {
     `
       )
       .join('')}
+    ${spinBanner}
     <div class="vf-pain-adj-card" style="border-left:4px solid var(--color-warning);">
       <strong>2D Rear-View Limitation</strong>
       <div class="vf-card-subtitle">${escapeHtml(report.caveat || REAR_VIEW_CAVEAT)}</div>
@@ -1480,6 +1587,7 @@ async function handleRearViewUpload(file) {
   if (progWrap) progWrap.classList.remove('vf-hidden');
   try {
     const report = await analyzeRearViewFile(file, poseService, {
+      bikeType: state.bikeType,
       onProgress: (ratio, cur, total) => {
         const pct = Math.round(ratio * 100);
         if (progBar) progBar.style.width = `${pct}%`;
@@ -1495,7 +1603,7 @@ async function handleRearViewUpload(file) {
   }
 }
 
-async function handleRearViewFrames({ frames, fps }) {
+async function handleRearViewFrames({ frames, fps, cameraRollDeg = null }) {
   const progWrap = document.getElementById('video-progress-wrap');
   const progBar = document.getElementById('video-progress-bar');
   const progPct = document.getElementById('video-progress-pct');
@@ -1504,6 +1612,8 @@ async function handleRearViewFrames({ frames, fps }) {
   try {
     const report = await analyzeRearViewFrames(frames, poseService, {
       fps,
+      bikeType: state.bikeType,
+      cameraRollDeg,
       onProgress: (ratio, cur, total) => {
         const pct = Math.round(ratio * 100);
         if (progBar) progBar.style.width = `${pct}%`;
@@ -1648,11 +1758,13 @@ async function openSaveFitModal() {
   bikeSelect.onchange = toggleNewBike;
   toggleNewBike();
 
-  // Suggest smart defaults
+  // Suggest smart defaults (auto-tag side from Facing: Right -> vs <- Left for L/R Asymmetry Compare)
   const existingSessions =
     bikeSelect.value !== '__new__' ? await storage.listSessions(bikeSelect.value) : [];
   labelInput.value = existingSessions.length === 0 ? 'Baseline Fit' : `Fit Check #${existingSessions.length + 1}`;
   tagSelect.value = existingSessions.length === 0 ? 'before' : 'after';
+  const sideSelect = document.getElementById('save-session-side');
+  if (sideSelect) sideSelect.value = state.facingRight ? 'right' : 'left';
   saddleInput.value = '';
   notesInput.value = '';
   if (newBikeInput) newBikeInput.value = '';
@@ -1672,6 +1784,7 @@ async function confirmSaveFit() {
   const newBikeInput = document.getElementById('save-new-bike-name');
   const labelInput = document.getElementById('save-session-label');
   const tagSelect = document.getElementById('save-session-tag');
+  const sideSelect = document.getElementById('save-session-side');
   const saddleInput = document.getElementById('save-saddle-height');
   const notesInput = document.getElementById('save-session-notes');
 
@@ -1720,11 +1833,16 @@ async function confirmSaveFit() {
         state.units === 'metric' ? Math.round(rawSaddle * 10) / 10 : Math.round(rawSaddle * 25.4 * 10) / 10;
     }
 
+    const sideVal = sideSelect?.value === 'left' || sideSelect?.value === 'right'
+      ? sideSelect.value
+      : state.facingRight ? 'right' : 'left';
+
     await storage.saveSession({
       bikeId,
       bikeType: state.bikeType,
       label: (labelInput.value || 'Fit Session').trim(),
       tag: tagSelect.value || 'check',
+      side: sideVal,
       inseamCm: state.inseamCm,
       facingRight: state.facingRight,
       photoWidth: compressed.photoWidth || state.photoWidth,
@@ -1883,9 +2001,9 @@ function renderCalculator() {
   const profile = BIKE_PROFILES[state.bikeType] || BIKE_PROFILES.road_endurance;
   const pedalLabel =
     res.pedalType === 'mtb_flat'
-      ? `MTB Flats (${formatMm(-4, u, { signed: true })})`
+      ? `MTB Flats clearance/heel-drop (${formatMm(-4, u, { signed: true })})`
       : res.pedalType === 'mtb_spd'
-        ? `MTB SPD (${formatMm(-2, u, { signed: true })})`
+        ? `MTB SPD clearance (${formatMm(-2, u, { signed: true })})`
         : 'Road Clipless';
 
   const setCard = (id, title, value, note) => {
@@ -1990,17 +2108,24 @@ async function boot() {
     if (!canvasEditor || !state.photoImage) return;
     const statusEl = document.getElementById('cal-status-text');
     if (statusEl) {
-      statusEl.innerHTML =
-        mode === 'crank'
-          ? '<strong style="color:var(--color-accent);">Click 2 points on image:</strong> 1) Bottom Bracket center → 2) Pedal Spindle'
-          : '<strong style="color:var(--color-accent);">Click 2 points on image:</strong> 1) Rear Wheel Axle → 2) Front Wheel Axle';
+      const promptMap = {
+        crank: '<strong style="color:var(--color-accent);">Click 2 points:</strong> 1) Bottom Bracket center → 2) Pedal Spindle',
+        rim: '<strong style="color:var(--color-accent);">Click 2 opposite edges of 1 wheel rim:</strong> e.g. Top rim edge → Bottom rim edge',
+        level: '<strong style="color:var(--color-accent);">Click 2 horizontal floor/trainer points:</strong> Left floor → Right floor (levels tilted camera)',
+        axles: '<strong style="color:var(--color-accent);">Click 2 points:</strong> 1) Rear Wheel Axle → 2) Front Wheel Axle'
+      };
+      statusEl.innerHTML = promptMap[mode] || promptMap.axles;
     }
     canvasEditor.startCalibration(mode, ({ p1, p2, mode: m }) => {
       const refMm =
         m === 'crank'
           ? parseFloat(document.getElementById('cal-crank-select')?.value || '172.5') || 172.5
-          : parseFloat(document.getElementById('cal-wheelbase-input')?.value || '1005') || 1005;
-      const cal = computeBikeCalibration({
+          : m === 'rim'
+            ? parseFloat(document.getElementById('cal-rim-select')?.value || '622') || 622
+            : m === 'level'
+              ? 1000
+              : parseFloat(document.getElementById('cal-wheelbase-input')?.value || '1005') || 1005;
+      const rawCal = computeBikeCalibration({
         p1,
         p2,
         mode: m,
@@ -2008,26 +2133,27 @@ async function boot() {
         photoWidth: state.photoWidth,
         photoHeight: state.photoHeight
       });
-      if (!cal) {
-        showToast('Points were too close together — click both axles clearly.', 'warning');
+      if (!rawCal) {
+        showToast('Points were too close together — click both reference points clearly.', 'warning');
         updateCalibrationUi();
         return;
       }
+      const cal = mergeBikeCalibration(state.calibration, rawCal);
       state.calibration = cal;
       canvasEditor.setCalibration(cal);
       updateCalibrationUi();
       recomputeDynamicSummary();
       renderLiveAngles();
       if (state.step === 3) renderReport();
-      showToast(
-        cal.hasAutoLevel
-          ? `Auto-leveled (${cal.tiltDeg > 0 ? '+' : ''}${cal.tiltDeg.toFixed(1)}°) & calibrated (${cal.mmPerPx.toFixed(2)} mm/px)`
-          : `Crank scale calibrated (${cal.mmPerPx.toFixed(2)} mm/px)`,
-        'success'
-      );
+      const msgParts = [];
+      if (cal.hasAutoLevel) msgParts.push(`Floor tilt ${cal.tiltDeg > 0 ? '+' : ''}${cal.tiltDeg.toFixed(1)}°`);
+      if (cal.mmPerPx > 0) msgParts.push(`Scale ${cal.mmPerPx.toFixed(2)} mm/px`);
+      showToast(`Calibrated: ${msgParts.join(' · ')}`, 'success');
     });
   };
   document.getElementById('cal-axles-btn')?.addEventListener('click', () => startCal('axles'));
+  document.getElementById('cal-rim-btn')?.addEventListener('click', () => startCal('rim'));
+  document.getElementById('cal-level-btn')?.addEventListener('click', () => startCal('level'));
   document.getElementById('cal-crank-btn')?.addEventListener('click', () => startCal('crank'));
   document.getElementById('cal-clear-btn')?.addEventListener('click', () => {
     state.calibration = null;
@@ -2348,13 +2474,13 @@ async function boot() {
   document.getElementById('vid-jump-bdc')?.addEventListener('click', () => {
     if (!state.dynamicClip?.summary) return;
     stopDynamicPlayback();
-    state.dynamicFrameIdx = state.dynamicClip.summary.bdcIndex;
+    state.dynamicFrameIdx = state.dynamicClip.summary.scrubberBdcIndex ?? state.dynamicClip.summary.bdcIndex;
     renderDynamicView();
   });
   document.getElementById('vid-jump-tdc')?.addEventListener('click', () => {
     if (!state.dynamicClip?.summary) return;
     stopDynamicPlayback();
-    state.dynamicFrameIdx = state.dynamicClip.summary.tdcIndex;
+    state.dynamicFrameIdx = state.dynamicClip.summary.scrubberTdcIndex ?? state.dynamicClip.summary.tdcIndex;
     renderDynamicView();
   });
   document.getElementById('vid-scrubber')?.addEventListener('input', (e) => {

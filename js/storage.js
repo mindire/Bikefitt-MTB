@@ -631,6 +631,10 @@ function parseBikeInput(bikeInput, { requireId = false, idGenFn, nowIso }) {
     typeof bikeInput.crankLengthMm === 'number' && Number.isFinite(bikeInput.crankLengthMm) && bikeInput.crankLengthMm >= 145 && bikeInput.crankLengthMm <= 185
       ? bikeInput.crankLengthMm
       : null;
+  const barWidthMm =
+    typeof bikeInput.barWidthMm === 'number' && Number.isFinite(bikeInput.barWidthMm) && bikeInput.barWidthMm >= 340 && bikeInput.barWidthMm <= 860
+      ? Math.round(bikeInput.barWidthMm)
+      : null;
   const dropperPost = typeof bikeInput.dropperPost === 'boolean' ? bikeInput.dropperPost : null;
 
   let createdAt = null;
@@ -660,6 +664,7 @@ function parseBikeInput(bikeInput, { requireId = false, idGenFn, nowIso }) {
     rearTravelMm,
     sagPercent,
     crankLengthMm,
+    barWidthMm,
     dropperPost,
     createdAt,
     updatedAt,
@@ -884,31 +889,39 @@ function parseSessionInput(
     notes = sessionInput.notes;
   }
 
+  const side =
+    sessionInput.side === 'left' || sessionInput.side === 'right'
+      ? sessionInput.side
+      : null;
+
+  const recordBase = {
+    id,
+    bikeId,
+    createdAt: createdAt || nowIso,
+    label,
+    tag,
+    bikeType,
+    inseamCm,
+    facingRight,
+    photoWidth,
+    photoHeight,
+    thumbnailDataUrl,
+    compareImageDataUrl,
+    landmarks,
+    aiMeta,
+    metrics,
+    statuses,
+    fitScore,
+    painRisks,
+    reportedPains,
+    recommendations,
+    measurementsMm,
+    notes,
+  };
+  if (side) recordBase.side = side;
+
   return {
-    recordBase: {
-      id,
-      bikeId,
-      createdAt: createdAt || nowIso,
-      label,
-      tag,
-      bikeType,
-      inseamCm,
-      facingRight,
-      photoWidth,
-      photoHeight,
-      thumbnailDataUrl,
-      compareImageDataUrl,
-      landmarks,
-      aiMeta,
-      metrics,
-      statuses,
-      fitScore,
-      painRisks,
-      reportedPains,
-      recommendations,
-      measurementsMm,
-      notes,
-    },
+    recordBase,
     hasExplicitCreatedAt,
   };
 }
@@ -1876,6 +1889,7 @@ export function createStorage(options = {}) {
       if (parsed.rearTravelMm !== null) rec.rearTravelMm = parsed.rearTravelMm;
       if (parsed.sagPercent !== null) rec.sagPercent = parsed.sagPercent;
       if (parsed.crankLengthMm !== null) rec.crankLengthMm = parsed.crankLengthMm;
+      if (parsed.barWidthMm !== null) rec.barWidthMm = parsed.barWidthMm;
       if (parsed.dropperPost !== null) rec.dropperPost = parsed.dropperPost;
       return rec;
     };

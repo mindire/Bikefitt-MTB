@@ -335,10 +335,16 @@
                 Facing: Right →
               </button>
               <button id="cal-axles-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" title="Click Rear Axle then Front Axle to auto-level sloped floors & calibrate mm/px">
-                Calibrate Axles (Level + Scale)
+                Axles (Level+Scale)
+              </button>
+              <button id="cal-rim-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" title="Click opposite edges of one wheel rim (700c/29&quot;=622 mm, 27.5&quot;=584 mm) — no wheelbase lookup needed">
+                Wheel Rim
+              </button>
+              <button id="cal-level-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" title="Click 2 points along the floor/trainer base to level tilted cameras on spin bikes & wheel-off trainers">
+                Floor Level
               </button>
               <button id="cal-crank-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" title="Click Bottom Bracket then Pedal Spindle to calibrate mm/px from crank length">
-                Calibrate Crank
+                Crank
               </button>
               <button id="cal-clear-btn" type="button" class="vf-btn vf-btn--ghost vf-btn--sm vf-hidden">
                 Clear Cal
@@ -351,18 +357,29 @@
               </button>
             </div>
 
-            <!-- Bike-Plane Calibration Reference Strip -->
-            <div id="cal-bar" class="vf-row-between vf-wrap" style="padding:0.45rem 0.65rem;border-radius:10px;background:var(--color-surface-subtle);border:1px solid var(--color-border);font-size:0.76rem;">
-              <span id="cal-status-text" class="vf-card-subtitle">Optional: tap <strong>Calibrate Axles</strong> (Rear → Front Axle) to auto-level floor tilt &amp; measure true mm.</span>
+            <!-- Bike-Plane Calibration Reference Strip + Explicit Readout -->
+            <div id="cal-bar" class="vf-stack-sm" style="padding:0.5rem 0.65rem;border-radius:10px;background:var(--color-surface-subtle);border:1px solid var(--color-border);font-size:0.76rem;gap:0.4rem;">
+              <div class="vf-row-between vf-wrap" style="gap:0.4rem;">
+                <span id="cal-status-text" class="vf-card-subtitle">Optional: tap <strong>Wheel Rim</strong> (no spec lookup), <strong>Axles</strong>, or <strong>Floor Level</strong> (trainers/spin).</span>
+                <span id="cal-readout-pill" class="vf-badge vf-badge--muted vf-mono vf-tabular">Scale: Est. · Floor tilt: 0.0°</span>
+              </div>
               <div class="vf-row vf-wrap" style="gap:0.45rem;">
-                <label class="vf-row" style="gap:0.3rem;">
+                <label class="vf-row" style="gap:0.25rem;">
+                  <span class="vf-card-subtitle">Rim</span>
+                  <select id="cal-rim-select" class="vf-select vf-mono" style="width:7.2rem;min-height:30px;padding:0.2rem 0.35rem;font-size:0.74rem;">
+                    <option value="622" selected>700c / 29" (622)</option>
+                    <option value="584">27.5" (584)</option>
+                    <option value="559">26" (559)</option>
+                  </select>
+                </label>
+                <label class="vf-row" style="gap:0.25rem;">
                   <span class="vf-card-subtitle">Wheelbase</span>
-                  <input id="cal-wheelbase-input" type="number" step="5" min="850" max="1400" value="1005" class="vf-input vf-mono vf-tabular" style="width:4.8rem;min-height:30px;padding:0.2rem 0.4rem;font-size:0.76rem;" />
+                  <input id="cal-wheelbase-input" type="number" step="5" min="850" max="1400" value="1005" class="vf-input vf-mono vf-tabular" style="width:4.4rem;min-height:30px;padding:0.2rem 0.35rem;font-size:0.74rem;" />
                   <span class="vf-card-subtitle">mm</span>
                 </label>
-                <label class="vf-row" style="gap:0.3rem;">
+                <label class="vf-row" style="gap:0.25rem;">
                   <span class="vf-card-subtitle">Crank</span>
-                  <select id="cal-crank-select" class="vf-select vf-mono" style="width:5.2rem;min-height:30px;padding:0.2rem 0.35rem;font-size:0.76rem;">
+                  <select id="cal-crank-select" class="vf-select vf-mono" style="width:5.0rem;min-height:30px;padding:0.2rem 0.35rem;font-size:0.74rem;">
                     <option value="165">165 mm</option>
                     <option value="170">170 mm</option>
                     <option value="172.5" selected>172.5 mm</option>
@@ -447,9 +464,12 @@
                 <span id="fit-score-value" data-testid="fit-score-value" class="vf-score-value vf-mono vf-tabular">--</span>
               </div>
               <div class="vf-stack-sm" style="min-width:0;flex:1;">
-                <div id="report-bike-label" class="vf-card-subtitle">Road — Endurance</div>
+                <div class="vf-row-between vf-wrap" style="gap:0.35rem;">
+                  <div id="report-bike-label" class="vf-card-subtitle">Road — Endurance</div>
+                  <span id="hero-confidence-badge" class="vf-badge vf-badge--muted vf-mono">Confidence: --</span>
+                </div>
                 <h2 id="fit-score-headline" data-testid="fit-score-headline" class="vf-card-title">Fit Analysis Ready</h2>
-                <div class="vf-card-subtitle">Check off adjustments one by one from the ground up.</div>
+                <div class="vf-card-subtitle">Check off adjustments one by one from the ground up (max 5 mm per stage).</div>
               </div>
             </div>
 
@@ -482,9 +502,17 @@
             <p id="static-dynamic-note" data-testid="static-dynamic-note" class="vf-clinical-note"></p>
           </div>
 
-          <!-- Dynamic Video Clinical Alerts (Peak Ext, TDC, Masked High Saddle, Ankling, Bounce mm) -->
+          <!-- Dynamic Video Clinical Alerts + Tracking Waveform Sanity Plot -->
           <div id="dynamic-alerts-card" class="vf-card vf-stack-sm vf-hidden">
             <h3 class="vf-card-title">Dynamic Pedaling Insights (All Steady Revolutions)</h3>
+            <div class="vf-stack-sm" style="gap:0.35rem;">
+              <div class="vf-canvas-stage">
+                <canvas id="step3-waveform-canvas" class="vf-canvas" aria-label="Knee flexion and foot pitch tracking sanity waveform"></canvas>
+              </div>
+              <div class="vf-card-subtitle" style="font-size:0.74rem;">
+                Tracking sanity check: smooth repeating sine waves = clean tracking. Sharp spikes mean a lighting glitch or missed marker.
+              </div>
+            </div>
             <div id="dynamic-alerts-list" class="vf-stack-sm"></div>
           </div>
 
@@ -566,6 +594,10 @@
               <div class="vf-field" style="width:5.5rem;">
                 <label for="garage-bike-sag" class="vf-label">Sag (%)</label>
                 <input id="garage-bike-sag" type="number" step="1" min="0" max="40" value="28" class="vf-input vf-mono" />
+              </div>
+              <div class="vf-field" style="width:6.6rem;">
+                <label for="garage-bike-bar-width" class="vf-label">Bar Width (mm)</label>
+                <input id="garage-bike-bar-width" type="number" step="5" min="640" max="840" value="780" class="vf-input vf-mono" />
               </div>
               <label class="vf-row" style="gap:0.45rem;font-size:0.82rem;cursor:pointer;padding-top:1.1rem;">
                 <input id="garage-bike-dropper" type="checkbox" checked />
@@ -762,13 +794,13 @@
             </div>
 
             <div class="vf-field">
-              <label for="calc-pedal-select" class="vf-label">Pedal / Shoe Type</label>
+              <label for="calc-pedal-select" class="vf-label">Pedal / Terrain Offset</label>
               <select id="calc-pedal-select" data-testid="calc-pedal-select" class="vf-select">
                 <option value="road_clipless">Road Clipless (0 mm)</option>
-                <option value="mtb_spd">MTB SPD Clipless (−2 mm)</option>
-                <option value="mtb_flat">MTB Flat Pedals / Trail Shoes (−4 mm)</option>
+                <option value="mtb_spd">MTB SPD Clipless (−2 mm clearance)</option>
+                <option value="mtb_flat">MTB Flats / Trail Shoes (−4 mm heel-drop &amp; clearance)</option>
               </select>
-              <span class="vf-card-subtitle">Accounts for shoe/pedal stack differences.</span>
+              <span class="vf-card-subtitle">Accounts for MTB dynamic clearance &amp; heel-drop preference (note: thicker shoe soles alone increase effective stack, which would raise saddle height).</span>
             </div>
           </div>
 
@@ -813,16 +845,23 @@
         </div>
 
         <div class="vf-row vf-wrap">
-          <div class="vf-field" style="flex:1;min-width:140px;">
+          <div class="vf-field" style="flex:1;min-width:130px;">
             <label for="save-session-label" class="vf-label">Session Label</label>
             <input id="save-session-label" data-testid="save-session-label" type="text" class="vf-input" placeholder="e.g. Baseline Fit" />
           </div>
-          <div class="vf-field" style="min-width:120px;">
+          <div class="vf-field" style="min-width:105px;">
             <label for="save-session-tag" class="vf-label">Tag</label>
             <select id="save-session-tag" data-testid="save-session-tag" class="vf-select">
               <option value="before">Before</option>
               <option value="after">After</option>
               <option value="check">Check-In</option>
+            </select>
+          </div>
+          <div class="vf-field" style="min-width:110px;">
+            <label for="save-session-side" class="vf-label">Side Filmed</label>
+            <select id="save-session-side" data-testid="save-session-side" class="vf-select">
+              <option value="right">Right Side</option>
+              <option value="left">Left Side</option>
             </select>
           </div>
         </div>
@@ -836,7 +875,7 @@
 
         <div class="vf-field">
           <label for="save-session-notes" class="vf-label">Notes (optional)</label>
-          <textarea id="save-session-notes" data-testid="save-session-notes" rows="2" class="vf-textarea" placeholder="e.g. Raised saddle 10 mm, swapped 90 mm stem"></textarea>
+          <textarea id="save-session-notes" data-testid="save-session-notes" rows="2" class="vf-textarea" placeholder="e.g. Raised saddle 5 mm, swapped 90 mm stem"></textarea>
         </div>
       </div>
 
@@ -864,7 +903,7 @@
         ✕ Close
       </button>
       <div class="vf-cam-title-group">
-        <span id="camera-modal-title" class="vf-cam-title">Solo Video (5s)</span>
+        <span id="camera-modal-title" class="vf-cam-title">Solo Video (8s · 30fps)</span>
         <span id="camera-level-badge" class="vf-cam-pill">HOLD LEVEL</span>
       </div>
       <button id="camera-native-btn" type="button" class="vf-cam-chip" title="Open your phone's built-in Camera app instead">
@@ -890,15 +929,17 @@
           <line x1="200" y1="182" x2="200" y2="224" stroke="rgba(47,179,115,0.95)" stroke-width="2.5" stroke-linecap="round" />
         </svg>
         <svg id="camera-guide-rear" class="vf-camera-overlay vf-hidden" viewBox="0 0 300 400" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-          <line x1="150" y1="28" x2="150" y2="372" stroke="rgba(47,179,115,0.9)" stroke-width="2" stroke-dasharray="7 5" />
-          <line x1="78" y1="156" x2="222" y2="156" stroke="rgba(255,255,255,0.72)" stroke-width="1.8" stroke-dasharray="5 4" />
-          <line x1="112" y1="156" x2="112" y2="330" stroke="rgba(255,255,255,0.4)" stroke-width="1.5" stroke-dasharray="4 4" />
-          <line x1="188" y1="156" x2="188" y2="330" stroke="rgba(255,255,255,0.4)" stroke-width="1.5" stroke-dasharray="4 4" />
+          <line x1="150" y1="14" x2="150" y2="386" stroke="rgba(47,179,115,0.95)" stroke-width="2.4" stroke-dasharray="8 5" />
+          <circle cx="150" cy="176" r="5" fill="none" stroke="rgba(250,204,21,0.95)" stroke-width="2" />
+          <circle cx="150" cy="242" r="5" fill="none" stroke="rgba(250,204,21,0.95)" stroke-width="2" />
+          <line x1="78" y1="152" x2="222" y2="152" stroke="rgba(255,255,255,0.72)" stroke-width="1.8" stroke-dasharray="5 4" />
+          <line x1="112" y1="152" x2="112" y2="336" stroke="rgba(255,255,255,0.4)" stroke-width="1.5" stroke-dasharray="4 4" />
+          <line x1="188" y1="152" x2="188" y2="336" stroke="rgba(255,255,255,0.4)" stroke-width="1.5" stroke-dasharray="4 4" />
         </svg>
       </div>
       <span id="camera-lens-badge" class="vf-cam-info-badge">1× Main</span>
       <div id="camera-overlay-hint" class="vf-cam-hint">
-        Align wheels on dashed line · Pedal smoothly for 5s after beep
+        Align wheels on dashed line · Pedal smoothly 8s (first 2s &amp; last 1s auto-trimmed)
       </div>
       <div id="camera-rec-bar" class="vf-cam-rec-bar vf-hidden" aria-hidden="true">
         <div id="camera-rec-fill" class="vf-cam-rec-fill"></div>
@@ -1043,6 +1084,6 @@
   <!-- Toast Notification Region -->
   <div id="toast-region" class="vf-toast-region" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/app.js?v=24"></script>
+  <script type="module" src="./js/app.js?v=25"></script>
 </body>
 </html>

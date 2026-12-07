@@ -229,12 +229,26 @@ export const DYNAMIC_TARGETS = {
 };
 
 /**
+ * Standard wheel rim bead-seat diameters (BSD) for 2-click Rim Diameter scaling (no spec-sheet lookup).
+ */
+export const WHEEL_RIM_SIZES = {
+  '700c_29': { id: '700c_29', label: '700c / 29" (622 mm)', mm: 622 },
+  '27_5':    { id: '27_5',    label: '27.5" / 650b (584 mm)', mm: 584 },
+  '26':      { id: '26',      label: '26" (559 mm)', mm: 559 }
+};
+
+/**
  * MTB Standing Attack Position clinical targets (Dropper down, pedals level 3 & 9 o'clock).
+ * Modern long-and-slack MTBs need centered weight bias (-20 to -80 mm on flat ground) for front-tire grip.
  */
 export const MTB_ATTACK_TARGETS = {
-  hipToBbOffsetMm: { min: -100, max: -20, ideal: -60, label: 'Hip-to-BB Horizontal Offset' },
+  hipToBbOffsetMm: { min: -80, max: -20, ideal: -45, label: 'Hip-to-BB Horizontal Offset (Flat Ground)' },
   elbowFlex:       { min: 35, max: 65, lockedBelow: 20, ideal: 50, label: 'Standing Elbow Flexion' },
-  kneeFlex:        { min: 25, max: 45, ideal: 35, label: 'Standing Knee Flexion' }
+  kneeFlex:        { min: 25, max: 45, ideal: 35, label: 'Standing Knee Flexion' },
+  flatGroundNote:
+    'Flat-ground neutral attack pose — on steep descents, hinge lower at the hips rather than hanging behind the rear axle.',
+  wideBarNote:
+    'Wide bars (760–800 mm) spread your hands laterally, shortening effective reach and making arms look slightly straighter in 2D side view.'
 };
 
 export const HANDS_OFF_BALANCE_PROMPT =
@@ -244,7 +258,10 @@ export const REAR_VIEW_CAVEAT =
   '2D rear-view cannot separate true leg-length discrepancy from functional pelvic rotation or foot pronation—adjust saddle height and cleat alignment before considering shims.';
 
 export const REAR_VIEW_MARKERS =
-  'Tape markers: Left & Right PSIS (glute belt dimples), back of both knees (popliteal crease), both Achilles/heels, and seatpost center.';
+  'Tape markers: Left & Right PSIS (glute belt dimples), back of both knees (popliteal crease), both Achilles/heels, plus TWO vertical dots on the seatpost (top & bottom) to auto-cancel camera roll.';
+
+export const REAR_VIEW_SPIN_QFACTOR_NOTE =
+  'Indoor / Spin Bike Q-Factor Note: Spin bikes often have a wider stance width (180–200 mm vs. ~150 mm road / ~170 mm MTB), which naturally shifts lateral knee tracking slightly inward relative to the ankle.';
 
 /**
  * Complete 9-zone Multifactorial Pain & Ache Database (including "Check Before Changing Fit").
