@@ -1,13 +1,15 @@
 /**
- * VeloFit v5.0 — Interactive Full-Body Pain Map + Dedicated Close-Up Illustrations
+ * VeloFit v5.3 — Interactive Full-Body Pain Map + Dedicated Close-Up Illustrations
  */
+
+import { t, tLandmark, tPain } from './i18n.js?v=28';
 
 export function renderPaintersTapeSvg() {
   return `
     <div style="position:relative;border-radius:12px;overflow:hidden;border:1px solid var(--color-border);background:#0f1412;">
       <img src="./images/cyclist-tape-guide.jpg" alt="Painter's tape placement on cycling joints" style="width:100%;height:auto;display:block;" />
       <div style="padding:0.5rem 0.7rem;font-size:0.75rem;color:var(--color-text-muted);background:var(--color-surface-subtle);text-align:center;line-height:1.4;">
-        <strong>4 Key Lower-Body Dots:</strong> Greater Trochanter (side hip pivot, ~10 cm below waistband) · Outer Knee · Outer Ankle · <strong>5th Metatarsal</strong> (ball of foot over pedal axle)
+        ${t('tapeCaptionHtml')}
       </div>
     </div>
   `;
@@ -29,20 +31,23 @@ const OVERVIEW_ZONES = [
 /**
  * Interactive full-body cyclist map where all 9 pain zones are hoverable & clickable.
  */
-export function renderInteractivePainMap(selectedPainId = 'knee_front') {
+export function renderInteractivePainMap(selectedPainId = 'knee_front', units = 'metric') {
   const pins = OVERVIEW_ZONES.map((z) => {
     const active = z.id === selectedPainId;
+    const p = tPain(z.id, units);
+    const shortLabel = p?.short || z.short;
+    const hoverTitle = t('painMapHotspotTitle', { zone: shortLabel });
     return `
       <button
         type="button"
         class="vf-map-hotspot ${active ? 'active' : ''}"
         data-map-pain="${z.id}"
-        title="${z.short} — click for close-up & fix"
-        aria-label="${z.short}"
+        title="${hoverTitle}"
+        aria-label="${shortLabel}"
         style="left:${z.x}%;top:${z.y}%;"
       >
         <span class="vf-map-dot"></span>
-        <span class="vf-map-tooltip">${z.short}</span>
+        <span class="vf-map-tooltip">${shortLabel}</span>
       </button>
     `;
   }).join('');
@@ -52,7 +57,7 @@ export function renderInteractivePainMap(selectedPainId = 'knee_front') {
       <img src="./images/cyclist-anatomy-base.jpg" alt="Interactive cycling pain body map" style="width:100%;height:auto;display:block;" />
       ${pins}
       <div style="position:absolute;left:10px;bottom:10px;padding:4px 10px;border-radius:8px;background:rgba(15,20,18,0.82);color:#f1f5f2;font-size:0.74rem;font-weight:600;pointer-events:none;">
-        Hover or tap any red dot for close-up &amp; fix
+        ${t('painMapHint')}
       </div>
     </div>
   `;
@@ -71,18 +76,21 @@ const CLOSEUP_PAIN = {
   foot_achilles: { img: './images/closeup-foot-ankle.jpg',  x: 42.5, y: 63.0, tag: 'Foot & Achilles Tendon',       angle: 'Target: Ankling Delta <20° · Foot Pitch 0°–22° · Rearward Cleats' }
 };
 
-export function renderPainZoneSvg(painId) {
+export function renderPainZoneSvg(painId, units = 'metric') {
   const pt = CLOSEUP_PAIN[painId] || CLOSEUP_PAIN.knee_front;
+  const loc = tPain(painId, units);
+  const tagTxt = loc?.tag || pt.tag;
+  const angleTxt = loc?.angle || pt.angle;
   return `
     <div style="position:relative;border-radius:12px;overflow:hidden;border:1px solid var(--color-border);background:#0f1412;">
-      <img src="${pt.img}" alt="Close-up: ${pt.tag}" style="width:100%;height:auto;display:block;" />
+      <img src="${pt.img}" alt="${tagTxt}" style="width:100%;height:auto;display:block;" />
       <div style="position:absolute;left:${pt.x}%;top:${pt.y}%;transform:translate(-50%,-50%);width:48px;height:48px;border-radius:999px;background:radial-gradient(circle, rgba(239,68,68,0.72) 0%, rgba(239,68,68,0.22) 55%, rgba(239,68,68,0) 78%);border:2px solid #ef4444;box-shadow:0 0 16px rgba(239,68,68,0.85);pointer-events:none;"></div>
       <div style="position:absolute;left:${pt.x}%;top:${pt.y}%;transform:translate(-50%,-50%);width:10px;height:10px;border-radius:999px;background:#ef4444;border:2px solid #ffffff;pointer-events:none;"></div>
       <div style="position:absolute;left:10px;top:10px;padding:4px 10px;border-radius:8px;background:rgba(15,20,18,0.86);color:#fca5a5;font-size:0.75rem;font-weight:700;border:1px solid rgba(239,68,68,0.5);">
-        ● ${pt.tag}
+        ● ${tagTxt}
       </div>
       <div style="position:absolute;left:10px;right:10px;bottom:10px;padding:5px 10px;border-radius:8px;background:rgba(15,20,18,0.86);color:#86efac;font-size:0.74rem;font-weight:600;border:1px solid rgba(47,179,115,0.45);text-align:center;">
-        ${pt.angle}
+        ${angleTxt}
       </div>
     </div>
   `;
@@ -100,15 +108,18 @@ const PIN_HOTSPOTS = {
 
 export function renderPinGuideSvg(pinKey) {
   const pt = PIN_HOTSPOTS[pinKey] || PIN_HOTSPOTS.knee;
+  const loc = tLandmark(pinKey);
+  const title = loc?.guideLabel || pt.label;
+  const tip = loc?.guideTip || pt.tip;
   return {
-    title: pt.label,
-    tip: pt.tip,
+    title,
+    tip,
     svg: `
       <div style="position:relative;border-radius:12px;overflow:hidden;border:1px solid var(--color-border);background:#0f1412;">
-        <img src="./images/cyclist-tape-guide.jpg" alt="${pt.label}" style="width:100%;height:auto;display:block;" />
+        <img src="./images/cyclist-tape-guide.jpg" alt="${title}" style="width:100%;height:auto;display:block;" />
         <div style="position:absolute;left:${pt.x}%;top:${pt.y}%;transform:translate(-50%,-50%);width:42px;height:42px;border-radius:999px;background:rgba(47,179,115,0.22);border:2.5px solid #2fb373;box-shadow:0 0 14px rgba(47,179,115,0.85);pointer-events:none;"></div>
         <div style="position:absolute;left:10px;top:10px;padding:4px 10px;border-radius:8px;background:rgba(15,20,18,0.86);color:#86efac;font-size:0.75rem;font-weight:700;border:1px solid rgba(47,179,115,0.55);">
-          Target: ${pt.label}
+          ${t('pinTargetBanner', { target: title })}
         </div>
       </div>
     `

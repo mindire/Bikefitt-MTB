@@ -12,13 +12,21 @@
  */
 
 import { BIKE_PROFILES, PAIN_BY_ID } from './kb.js?v=25';
-import { computeComparison, METRIC_KEYS } from './biomechanics.js?v=27';
+import { computeComparison, METRIC_KEYS } from './biomechanics.js?v=28';
 import { createSampleBeforeAfterPair } from './demo-generator.js';
 import { formatCm, formatDeltaMm, formatMm } from './units.js';
 import {
   renderGhostOverlayCanvas,
   renderSessionSkeletonCanvas
-} from './canvas-editor.js?v=27';
+} from './canvas-editor.js?v=28';
+import {
+  getLang,
+  t,
+  tBikeProfile,
+  tAngleLabel,
+  tAngleShort,
+  tPainBadgeLabel
+} from './i18n.js?v=28';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -34,7 +42,7 @@ function formatDateShort(iso) {
   try {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return '';
-    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    return d.toLocaleDateString(getLang() || undefined, { month: 'short', day: 'numeric', year: 'numeric' });
   } catch (_) {
     return '';
   }
@@ -176,9 +184,19 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
     if (!els.storageMeter) return;
     try {
       const stats = await storage.getStorageStats();
-      els.storageMeter.textContent = `${stats.bikeCount} bike${stats.bikeCount === 1 ? '' : 's'} · ${stats.sessionCount} fit session${stats.sessionCount === 1 ? '' : 's'} · ${formatBytes(stats.estimatedBytes)} (${stats.backend === 'indexeddb' ? 'On-Device DB' : 'Fallback Storage'})`;
+      const bikeWord = t(stats.bikeCount === 1 ? 'bikeWordSingular' : 'bikeWordPlural');
+      const sessWord = t(stats.sessionCount === 1 ? 'fitSessionSingular' : 'fitSessionPlural');
+      const backend = t(stats.backend === 'indexeddb' ? 'backendIndexedDb' : 'backendMemory');
+      els.storageMeter.textContent = t('storageStats', {
+        bikes: t('bikeCountFmt', { n: stats.bikeCount, word: bikeWord }),
+        sessions: t('sessionCountFmt', { n: stats.sessionCount, word: sessWord }),
+        size: formatBytes(stats.estimatedBytes),
+        backend
+      });
     } catch (_) {
-      els.storageMeter.textContent = `${bikes.length} bikes · ${sessions.length} sessions`;
+      const bikeWord = t(bikes.length === 1 ? 'bikeWordSingular' : 'bikeWordPlural');
+      const sessWord = t(sessions.length === 1 ? 'fitSessionSingular' : 'fitSessionPlural');
+      els.storageMeter.textContent = `${t('bikeCountFmt', { n: bikes.length, word: bikeWord })} · ${t('sessionCountFmt', { n: sessions.length, word: sessWord })}`;
     }
   }
 
@@ -187,7 +205,7 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
     if (bikes.length === 0) {
       els.bikeList.innerHTML = `
         <div class="vf-card-subtitle">
-          No bikes saved yet. Save a fit from Step 3, add a bike above, or tap <strong>Load Sample Before/After</strong> to see a full comparison.
+          ${t('noBikesEmpty')}
         </div>
       `;
       return;
@@ -197,31 +215,34 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
     els.bikeList.innerHTML = bikes
       .map((bike) => {
         const count = sessions.filter((s) => s.bikeId === bike.id).length;
-        const prof = BIKE_PROFILES[bike.bikeType] || BIKE_PROFILES.road_endurance;
+        const prof = tBikeProfile(bike.bikeType);
         const active = bike.id === selectedBikeId;
-        const inseamText = bike.inseamCm ? ` · Inseam ${formatCm(bike.inseamCm, units)}` : '';
+        const sessWord = t(count === 1 ? 'sessionWordSingular' : 'sessionsWordPlural');
+        const inseamText = bike.inseamCm ? ` · ${t('inseamShort', { val: formatCm(bike.inseamCm, units) })}` : '';
         const mtbMetaParts = [];
         if (bike.suspensionType === 'full_suspension') {
-          const trav = bike.rearTravelMm ? ` ${formatMm(bike.rearTravelMm, units)}` : '';
-          const sag = bike.sagPercent ? ` @ ${bike.sagPercent}% sag` : '';
-          mtbMetaParts.push(`Full-Sus${trav}${sag}`);
+          const trav = bike.rearTravelMm ? ` · ${t('travelShort', { mm: formatMm(bike.rearTravelMm, units) })}` : '';
+          const sag = bike.sagPercent ? ` · ${t('sagShort', { pct: bike.sagPercent })}` : '';
+          mtbMetaParts.push(`${t('suspFull')}${trav}${sag}`);
         } else if (bike.suspensionType === 'hardtail') {
-          mtbMetaParts.push('Hardtail');
+          mtbMetaParts.push(t('suspHardtail'));
         }
-        if (bike.crankLengthMm) mtbMetaParts.push(`${bike.crankLengthMm}mm crank`);
-        if (bike.barWidthMm) mtbMetaParts.push(`${formatMm(bike.barWidthMm, units)} bar`);
-        if (bike.dropperPost) mtbMetaParts.push('Dropper');
+        if (bike.crankLengthMm) mtbMetaParts.push(`${bike.crankLengthMm} mm`);
+        if (bike.barWidthMm) mtbMetaParts.push(t('barShort', { val: formatMm(bike.barWidthMm, units) }));
+        if (bike.dropperPost) mtbMetaParts.push(t('dropperShort'));
         const metaLine = mtbMetaParts.length ? ` · ${mtbMetaParts.join(' · ')}` : '';
+        const selectedTxt = t('selectedBadge');
+        const deleteTxt = t('deleteBtn');
         return `
           <div class="vf-bike-card ${active ? 'active' : ''}" data-bike-id="${escapeHtml(bike.id)}">
             <div class="vf-row-between" style="align-items:flex-start;">
               <div class="vf-stack-xs" style="flex:1;min-width:0;">
                 <div class="vf-card-title vf-truncate">${escapeHtml(bike.name)}</div>
-                <div class="vf-card-subtitle">${escapeHtml(prof.name)} · ${count} session${count === 1 ? '' : 's'}${escapeHtml(inseamText)}${escapeHtml(metaLine)}</div>
+                <div class="vf-card-subtitle">${escapeHtml(prof.name)} · ${count} ${escapeHtml(sessWord)}${escapeHtml(inseamText)}${escapeHtml(metaLine)}</div>
               </div>
               <div class="vf-row vf-nowrap">
-                ${active ? '<span class="vf-badge vf-badge--accent">Selected</span>' : ''}
-                <button type="button" class="vf-btn vf-btn--ghost vf-btn--sm" data-delete-bike="${escapeHtml(bike.id)}" aria-label="Delete ${escapeHtml(bike.name)}">Delete</button>
+                ${active ? `<span class="vf-badge vf-badge--accent">${escapeHtml(selectedTxt)}</span>` : ''}
+                <button type="button" class="vf-btn vf-btn--ghost vf-btn--sm" data-delete-bike="${escapeHtml(bike.id)}" aria-label="${escapeHtml(deleteTxt)} ${escapeHtml(bike.name)}">${escapeHtml(deleteTxt)}</button>
               </div>
             </div>
           </div>
@@ -243,7 +264,7 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
     if (!selectedBikeId || bikeSessions.length === 0) {
       els.sessionList.innerHTML = `
         <div class="vf-card-subtitle">
-          No saved fit sessions for this bike yet. Complete a photo analysis and tap <strong>Save Fit</strong> to track progress over time.
+          ${t('noSessionsEmpty')}
         </div>
       `;
       return;
@@ -251,8 +272,13 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
 
     const units = getUnits();
     const newestFirst = [...bikeSessions].reverse();
+    const deleteTxt = t('deleteBtn');
+    const kneeLbl = tAngleShort('kneeFlex');
+    const torsoLbl = tAngleShort('torso');
+    const shldrLbl = tAngleShort('shoulder');
     els.sessionList.innerHTML = newestFirst
       .map((s) => {
+        const tagKey = s.tag === 'before' ? 'tagBefore' : s.tag === 'after' ? 'tagAfter' : 'tagCheck';
         const tagBadge =
           s.tag === 'before'
             ? 'vf-badge--warning'
@@ -261,27 +287,28 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
               : 'vf-badge--muted';
         const score = typeof s.fitScore === 'number' ? Math.round(s.fitScore) : '--';
         const saddleMm = s.measurementsMm && typeof s.measurementsMm.saddleHeight === 'number'
-          ? ` · Saddle ${formatMm(s.measurementsMm.saddleHeight, units)}`
+          ? ` · ${t('timelineSaddle', { val: formatMm(s.measurementsMm.saddleHeight, units) })}`
           : '';
         const thumb = s.thumbnailDataUrl || s.compareImageDataUrl || '';
+        const fallbackLbl = t('fitSessionFallback');
         return `
           <article class="vf-session-card" data-session-id="${escapeHtml(s.id)}">
-            ${thumb ? `<img class="vf-session-thumb" src="${escapeHtml(thumb)}" alt="${escapeHtml(s.label || 'Fit session')}" />` : ''}
+            ${thumb ? `<img class="vf-session-thumb" src="${escapeHtml(thumb)}" alt="${escapeHtml(s.label || fallbackLbl)}" />` : ''}
             <div class="vf-stack-sm" style="flex:1;min-width:0;">
               <div class="vf-row-between vf-wrap" style="gap:0.35rem;">
                 <div class="vf-row vf-wrap" style="min-width:0;flex:1 1 auto;">
-                  <strong class="vf-truncate" style="max-width:100%;">${escapeHtml(localizeLabelUnits(s.label || 'Fit Session', units))}</strong>
-                  <span class="vf-badge ${tagBadge}">${escapeHtml(String(s.tag || 'check').toUpperCase())}</span>
+                  <strong class="vf-truncate" style="max-width:100%;">${escapeHtml(localizeLabelUnits(s.label || fallbackLbl, units))}</strong>
+                  <span class="vf-badge ${tagBadge}">${escapeHtml(t(tagKey))}</span>
                 </div>
-                <span class="vf-badge vf-badge--accent vf-mono vf-nowrap">Score ${score}</span>
+                <span class="vf-badge vf-badge--accent vf-mono vf-nowrap">${escapeHtml(t('scoreChip', { score }))}</span>
               </div>
               <div class="vf-card-subtitle">
                 ${escapeHtml(formatDateShort(s.createdAt))}${escapeHtml(saddleMm)}
-                ${s.metrics ? ` · Knee ${Math.round(s.metrics.kneeFlex)}° · Torso ${Math.round(s.metrics.torso)}° · Shoulder ${Math.round(s.metrics.shoulder)}°` : ''}
+                ${s.metrics ? ` · ${escapeHtml(kneeLbl)} ${Math.round(s.metrics.kneeFlex)}° · ${escapeHtml(torsoLbl)} ${Math.round(s.metrics.torso)}° · ${escapeHtml(shldrLbl)} ${Math.round(s.metrics.shoulder)}°` : ''}
               </div>
               ${s.notes ? `<div class="vf-card-subtitle">${escapeHtml(localizeLabelUnits(s.notes, units))}</div>` : ''}
               <div class="vf-row">
-                <button type="button" class="vf-btn vf-btn--ghost vf-btn--sm" data-delete-session="${escapeHtml(s.id)}">Delete</button>
+                <button type="button" class="vf-btn vf-btn--ghost vf-btn--sm" data-delete-session="${escapeHtml(s.id)}">${escapeHtml(deleteTxt)}</button>
               </div>
             </div>
           </article>
@@ -316,9 +343,10 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
                 ? ' · R'
                 : ' · L'
               : '';
+        const tagKey = s.tag === 'before' ? 'tagBefore' : s.tag === 'after' ? 'tagAfter' : 'tagCheck';
         return `<option value="${escapeHtml(s.id)}">${escapeHtml(
-          localizeLabelUnits(s.label || 'Session', units)
-        )} (${escapeHtml(String(s.tag || 'check').toUpperCase())}${sSide} · ${
+          localizeLabelUnits(s.label || t('fitSessionFallback'), units)
+        )} (${escapeHtml(t(tagKey))}${sSide} · ${
           typeof s.fitScore === 'number' ? Math.round(s.fitScore) : '--'
         })</option>`;
       })
@@ -352,23 +380,25 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
     const asymBannerHtml = asym?.isCrossSide
       ? asym.flagged.length > 0
         ? `<div class="vf-callout vf-callout--warning" style="flex:1 1 100%;margin-top:0.25rem;">
-            <strong>Left vs. Right Asymmetry Detected (≥ 4° L/R delta)</strong>
+            <strong>${escapeHtml(t('asymDetectedTitle'))}</strong>
             <div class="vf-card-subtitle">${escapeHtml(
-              asym.flagged.map((f) => `${f.label}: ${f.absDeltaDeg.toFixed(1)}°`).join(' · ')
-            )} — Check cleat fore-aft symmetry, saddle twist, or rear-view pelvic rotation before adding shims.</div>
+              t('asymDetectedDetail', {
+                summary: asym.flagged.map((f) => `${tAngleShort(f.key)}: ${f.absDeltaDeg.toFixed(1)}°`).join(' · ')
+              })
+            )}</div>
           </div>`
         : `<div class="vf-callout vf-callout--accent" style="flex:1 1 100%;margin-top:0.25rem;">
-            <strong>Left vs. Right Symmetry Check (${escapeHtml(asym.beforeSide.toUpperCase())} vs ${escapeHtml(asym.afterSide.toUpperCase())})</strong>
-            <div class="vf-card-subtitle">All 5 angles are within &lt; 4° side-to-side — clean left/right symmetry.</div>
+            <strong>${escapeHtml(t('asymCleanTitle', { left: asym.beforeSide.toUpperCase(), right: asym.afterSide.toUpperCase() }))}</strong>
+            <div class="vf-card-subtitle">${escapeHtml(t('asymCleanDetail'))}</div>
           </div>`
       : '';
 
     els.scoreDelta.innerHTML = `
       <span class="vf-delta-pill ${deltaCls} vf-mono vf-tabular">
-        ${signPrefix(sd)}${Math.abs(sd)} pts
+        ${escapeHtml(t('ptsLabel', { sign: signPrefix(sd), pts: Math.abs(sd) }))}
       </span>
       <div>
-        <div class="vf-card-subtitle">${asym?.isCrossSide ? 'Left vs. Right Side Comparison' : 'Fit Score Change'}</div>
+        <div class="vf-card-subtitle">${escapeHtml(t(asym?.isCrossSide ? 'leftVsRightTitle' : 'fitScoreChangeTitle'))}</div>
         <div class="vf-card-title vf-mono vf-tabular">
           ${Math.round(cmp.beforeScore)} → ${Math.round(cmp.afterScore)}
         </div>
@@ -379,18 +409,18 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
     // 5-Angle Delta Table + Physical Measurement Deltas
     const angleRows = METRIC_KEYS.map((k) => {
       const row = cmp.metrics[k];
-      const target = profile.targets[k];
+      const lbl = tAngleLabel(k, false) || profile.targets[k].label;
       const trendBadge =
         row.trend === 'resolved'
-          ? '<span class="vf-badge vf-badge--success">Resolved</span>'
+          ? `<span class="vf-badge vf-badge--success">${escapeHtml(t('trendResolved'))}</span>`
           : row.trend === 'improved'
-            ? '<span class="vf-badge vf-badge--success">Improved</span>'
+            ? `<span class="vf-badge vf-badge--success">${escapeHtml(t('trendImproved'))}</span>`
             : row.trend === 'regressed'
-              ? '<span class="vf-badge vf-badge--error">Regressed</span>'
-              : '<span class="vf-badge vf-badge--muted">Unchanged</span>';
+              ? `<span class="vf-badge vf-badge--error">${escapeHtml(t('trendRegressed'))}</span>`
+              : `<span class="vf-badge vf-badge--muted">${escapeHtml(t('trendUnchanged'))}</span>`;
       return `
         <tr>
-          <td><strong>${escapeHtml(target.label)}</strong></td>
+          <td><strong>${escapeHtml(lbl)}</strong></td>
           <td class="vf-mono vf-tabular">${row.before.toFixed(1).replace(/\.0$/, '')}°</td>
           <td class="vf-mono vf-tabular">${row.after.toFixed(1).replace(/\.0$/, '')}°</td>
           <td class="vf-mono vf-tabular">${formatSignedDeg(row.delta)}</td>
@@ -401,12 +431,12 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
 
     const measEntries = Object.entries(cmp.measurementsMm || {});
     const measLabels = {
-      saddleHeight: 'Saddle Height',
-      saddleSetback: 'Saddle Setback',
-      reach: 'Handlebar Reach',
-      barDrop: 'Handlebar Drop',
-      stemLength: 'Stem Length',
-      barWidth: 'Handlebar Width'
+      saddleHeight: t('measSaddleHeight'),
+      saddleSetback: t('measSaddleSetback'),
+      reach: t('measReach'),
+      barDrop: t('measBarDrop'),
+      stemLength: t('measStemLength'),
+      barWidth: t('measBarWidth')
     };
     const measRows = measEntries
       .map(([key, m]) => {
@@ -417,7 +447,7 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
             <td class="vf-mono vf-tabular">${escapeHtml(formatMm(m.before, units))}</td>
             <td class="vf-mono vf-tabular">${escapeHtml(formatMm(m.after, units))}</td>
             <td class="vf-mono vf-tabular">${escapeHtml(formatDeltaMm(m.delta, units))}</td>
-            <td><span class="vf-badge vf-badge--muted">Setup</span></td>
+            <td><span class="vf-badge vf-badge--muted">${escapeHtml(t('trendSetup'))}</span></td>
           </tr>
         `;
       })
@@ -427,11 +457,11 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
       <table class="vf-delta-table">
         <thead>
           <tr>
-            <th>Metric</th>
-            <th>${asym?.isCrossSide ? escapeHtml(asym.beforeSide.toUpperCase()) : 'Before'}</th>
-            <th>${asym?.isCrossSide ? escapeHtml(asym.afterSide.toUpperCase()) : 'After'}</th>
-            <th>Delta</th>
-            <th>Status</th>
+            <th>${escapeHtml(t('thMetric'))}</th>
+            <th>${asym?.isCrossSide ? escapeHtml(asym.beforeSide.toUpperCase()) : escapeHtml(t('thBefore'))}</th>
+            <th>${asym?.isCrossSide ? escapeHtml(asym.afterSide.toUpperCase()) : escapeHtml(t('thAfter'))}</th>
+            <th>${escapeHtml(t('thDelta'))}</th>
+            <th>${escapeHtml(t('thStatus'))}</th>
           </tr>
         </thead>
         <tbody>
@@ -449,23 +479,23 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
       return `<div class="vf-row vf-wrap">${ids
         .map((id) => {
           const entry = PAIN_BY_ID[id];
-          const label = entry ? entry.title : id;
+          const label = tPainBadgeLabel(id) || (entry ? entry.title : id);
           return `<button type="button" class="vf-prevents-btn" data-open-pain="${escapeHtml(id)}">${escapeHtml(label)}</button>`;
         })
         .join('')}</div>`;
     };
 
     els.painResolved.innerHTML = `
-      <div class="vf-card-title">Resolved (${cmp.painRisks.resolved.length})</div>
-      ${renderPainList(cmp.painRisks.resolved, 'None resolved yet')}
+      <div class="vf-card-title">${escapeHtml(t('resolvedGroupTitle', { count: cmp.painRisks.resolved.length }))}</div>
+      ${renderPainList(cmp.painRisks.resolved, t('resolvedEmpty'))}
     `;
     els.painRemaining.innerHTML = `
-      <div class="vf-card-title">Remaining (${cmp.painRisks.remaining.length})</div>
-      ${renderPainList(cmp.painRisks.remaining, 'No remaining pain risks')}
+      <div class="vf-card-title">${escapeHtml(t('remainingGroupTitle', { count: cmp.painRisks.remaining.length }))}</div>
+      ${renderPainList(cmp.painRisks.remaining, t('remainingEmpty'))}
     `;
     els.painNew.innerHTML = `
-      <div class="vf-card-title">Newly Flagged (${cmp.painRisks.newlyFlagged.length})</div>
-      ${renderPainList(cmp.painRisks.newlyFlagged, 'No new risks introduced')}
+      <div class="vf-card-title">${escapeHtml(t('newRisksGroupTitle', { count: cmp.painRisks.newlyFlagged.length }))}</div>
+      ${renderPainList(cmp.painRisks.newlyFlagged, t('newRisksEmpty'))}
     `;
 
     // Render comparison visuals
@@ -530,7 +560,7 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
       const name = (els.newBikeName.value || '').trim();
       const bikeType = els.newBikeType.value || 'road_endurance';
       if (!name) {
-        if (onToast) onToast('Enter a bike name first.', 'warning');
+        if (onToast) onToast(t('toastEnterBikeName'), 'warning');
         return;
       }
       const isMtb = bikeType === 'mtb_xc' || bikeType === 'mtb_trail';
@@ -555,7 +585,7 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
         addBikeFormOpen = false;
         els.addBikeForm.classList.add('vf-hidden');
         await refresh(saved.id);
-        if (onToast) onToast(`Added "${saved.name}" to your garage.`, 'success');
+        if (onToast) onToast(t('toastAddedBike', { name: saved.name }), 'success');
       } catch (err) {
         if (onToast) onToast(err.message || 'Could not add bike.', 'error');
       }
@@ -570,7 +600,7 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
         const id = delBtn.getAttribute('data-delete-bike');
         await storage.deleteBike(id);
         await refresh();
-        if (onToast) onToast('Bike and its sessions deleted.', 'info');
+        if (onToast) onToast(t('toastDeletedBike'), 'info');
         return;
       }
       const card = e.target.closest('[data-bike-id]');
@@ -594,7 +624,7 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
       const id = delBtn.getAttribute('data-delete-session');
       await storage.deleteSession(id);
       await refresh(selectedBikeId);
-      if (onToast) onToast('Fit session deleted.', 'info');
+      if (onToast) onToast(t('toastDeletedSession'), 'info');
     });
   }
 
@@ -609,7 +639,7 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
         beforeSessionId = pair.beforeSession.id;
         afterSessionId = pair.afterSession.id;
         await refresh(pair.bike.id);
-        if (onToast) onToast('Loaded sample Before/After Road Endurance fit!', 'success');
+        if (onToast) onToast(t('toastLoadedSample'), 'success');
       } catch (err) {
         if (onToast) onToast(err.message || 'Could not load sample history.', 'error');
       }
@@ -681,7 +711,7 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        if (onToast) onToast(`Exported backup (${backup.bikes.length} bikes, ${backup.sessions.length} sessions).`, 'success');
+        if (onToast) onToast(t('toastExported'), 'success');
       } catch (err) {
         if (onToast) onToast(err.message || 'Backup export failed.', 'error');
       }
@@ -706,7 +736,7 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
         await refresh();
         if (onToast) {
           onToast(
-            `Imported ${res.bikesImported} bike${res.bikesImported === 1 ? '' : 's'} & ${res.sessionsImported} session${res.sessionsImported === 1 ? '' : 's'}.`,
+            t('toastImported', { bikes: res.bikesImported, sessions: res.sessionsImported }),
             'success'
           );
         }
@@ -719,9 +749,15 @@ export function createHistoryController({ storage, getUnits, onGarageUpdated, on
   return {
     refresh,
     rerender() {
+      if (els.newBikeType) {
+        Array.from(els.newBikeType.options).forEach((opt) => {
+          opt.textContent = tBikeProfile(opt.value).name;
+        });
+      }
       renderGarage();
       renderSessions();
       renderComparison();
+      renderStorageMeter();
     },
     openBikeComparison(bikeId) {
       selectedBikeId = bikeId;

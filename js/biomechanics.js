@@ -400,63 +400,105 @@ export function computeFitConfidence({
 
   if (isDynamic) {
     score += 40;
-    factors.push({ label: 'Dynamic video capture', pts: 40, met: true });
+    factors.push({ key: 'dynamic', params: {}, label: 'Dynamic video capture', pts: 40, met: true });
   } else {
     score += 15;
-    factors.push({ label: 'Static photo (video adds +25)', pts: 15, met: false });
+    factors.push({ key: 'static', params: {}, label: 'Static photo (video adds +25)', pts: 15, met: false });
   }
 
   if (isDynamic && strokeCount >= 4) {
     score += 20;
-    factors.push({ label: `${strokeCount} steady revolutions (≥4)`, pts: 20, met: true });
+    factors.push({
+      key: 'strokes_ok',
+      params: { count: strokeCount },
+      label: `${strokeCount} steady revolutions (≥4)`,
+      pts: 20,
+      met: true
+    });
   } else if (isDynamic) {
-    factors.push({ label: `${strokeCount || 1} revolution(s) (film ≥4 for +20)`, pts: 0, met: false });
+    const c = strokeCount || 1;
+    factors.push({
+      key: 'strokes_low',
+      params: { count: c },
+      label: `${c} revolution(s) (film ≥4 for +20)`,
+      pts: 0,
+      met: false
+    });
   }
 
   const leveled = Boolean(calibration?.hasAutoLevel && Math.abs(calibration.tiltDeg ?? 99) <= 8.0);
   if (leveled) {
     score += 15;
-    factors.push({ label: `Floor/Axle leveled (${calibration.tiltDeg.toFixed(1)}°)`, pts: 15, met: true });
+    factors.push({
+      key: 'leveled',
+      params: { deg: calibration.tiltDeg.toFixed(1) },
+      label: `Floor/Axle leveled (${calibration.tiltDeg.toFixed(1)}°)`,
+      pts: 15,
+      met: true
+    });
   } else {
-    factors.push({ label: 'Floor/Axle auto-level not applied (+15)', pts: 0, met: false });
+    factors.push({ key: 'not_leveled', params: {}, label: 'Floor/Axle auto-level not applied (+15)', pts: 0, met: false });
   }
 
   if (usedTapeSnap || userAdjusted) {
     score += 15;
-    factors.push({ label: usedTapeSnap ? 'HSV tape snap locked' : 'Manual loupe check', pts: 15, met: true });
+    factors.push({
+      key: usedTapeSnap ? 'tape' : 'loupe',
+      params: {},
+      label: usedTapeSnap ? 'HSV tape snap locked' : 'Manual loupe check',
+      pts: 15,
+      met: true
+    });
   } else {
-    factors.push({ label: 'Tape markers or loupe check (+15)', pts: 0, met: false });
+    factors.push({ key: 'no_markers', params: {}, label: 'Tape markers or loupe check (+15)', pts: 0, met: false });
   }
 
   if (calibration?.mmPerPx > 0) {
     score += 10;
-    factors.push({ label: 'Bike-plane scale calibrated', pts: 10, met: true });
+    factors.push({ key: 'calibrated', params: {}, label: 'Bike-plane scale calibrated', pts: 10, met: true });
   } else {
-    factors.push({ label: 'Bike-plane / Rim scale not calibrated (+10)', pts: 0, met: false });
+    factors.push({ key: 'not_calibrated', params: {}, label: 'Bike-plane / Rim scale not calibrated (+10)', pts: 0, met: false });
   }
 
   if (isDynamic && Number.isFinite(peakExtSdDeg)) {
     if (peakExtSdDeg > 2.5) {
       score = Math.max(15, score - 15);
-      factors.push({ label: `Noisy stroke SD (${peakExtSdDeg.toFixed(1)}° > 2.5°)`, pts: -15, met: false });
+      factors.push({
+        key: 'noisy_sd',
+        params: { sd: peakExtSdDeg.toFixed(1) },
+        label: `Noisy stroke SD (${peakExtSdDeg.toFixed(1)}° > 2.5°)`,
+        pts: -15,
+        met: false
+      });
     } else {
-      factors.push({ label: `Repeatable strokes (SD ${peakExtSdDeg.toFixed(1)}° ≤ 2.5°)`, pts: 0, met: true });
+      factors.push({
+        key: 'clean_sd',
+        params: { sd: peakExtSdDeg.toFixed(1) },
+        label: `Repeatable strokes (SD ${peakExtSdDeg.toFixed(1)}° ≤ 2.5°)`,
+        pts: 0,
+        met: true
+      });
     }
   }
 
   const level = score >= 75 ? 'High' : score >= 45 ? 'Medium' : 'Low';
   const badgeClass = level === 'High' ? 'vf-badge--success' : level === 'Medium' ? 'vf-badge--warning' : 'vf-badge--error';
-  const lowWarning =
-    level === 'Low'
-      ? 'Rough directional estimate — re-film 7s @ 30fps with 1× lens, tape markers, and Rim/Axle calibration before making >5 mm changes.'
-      : isDynamic && Number.isFinite(peakExtSdDeg) && peakExtSdDeg > 2.5
-        ? `Stroke-to-stroke SD is ${peakExtSdDeg.toFixed(1)}° (> 2.5°). Inspect the tracking waveform below — add lighting or verify pins before trusting the average.`
-        : null;
+  let lowWarning = null;
+  let lowWarningKey = null;
+  let lowWarningParams = {};
+  if (level === 'Low') {
+    lowWarningKey = 'low_score';
+    lowWarning = 'Rough directional estimate — re-film 7s @ 30fps with 1× lens, tape markers, and Rim/Axle calibration before making >5 mm changes.';
+  } else if (isDynamic && Number.isFinite(peakExtSdDeg) && peakExtSdDeg > 2.5) {
+    lowWarningKey = 'noisy_sd';
+    lowWarningParams = { sd: peakExtSdDeg.toFixed(1) };
+    lowWarning = `Stroke-to-stroke SD is ${peakExtSdDeg.toFixed(1)}° (> 2.5°). Inspect the tracking waveform below — add lighting or verify pins before trusting the average.`;
+  }
 
-  return { score, level, badgeClass, factors, lowWarning };
+  return { score, level, badgeClass, factors, lowWarning, lowWarningKey, lowWarningParams };
 }
 
-function makeRec({ priority, area, code, status, headline, detail, adjMm, metricSummary, preventsIds }) {
+function makeRec({ priority, area, code, status, headline, detail, adjMm, metricSummary, preventsIds, params }) {
   const validIds = (preventsIds || []).filter((id) => VALID_PAIN_IDS.has(id));
   const rec = {
     stepNumber: 0,
@@ -468,7 +510,8 @@ function makeRec({ priority, area, code, status, headline, detail, adjMm, metric
     detail,
     metricSummary,
     preventsIds: validIds,
-    preventsLabels: validIds.map((id) => PAIN_BADGE_LABELS[id] || id)
+    preventsLabels: validIds.map((id) => PAIN_BADGE_LABELS[id] || id),
+    params: params || {}
   };
   if (Number.isFinite(adjMm) && adjMm > 0) {
     rec.adjMm = adjMm;
@@ -546,6 +589,32 @@ export function generateRecommendations(
     return ` Coupled height math: sliding ${formatMm(shiftMm, safeUnits)} ${dir} effectively ${effect} saddle height by ~${formatMm(coupledMm, safeUnits)} (${seatTubeDeg}° seat tube) — ${counter} post ~${formatMm(coupledMm, safeUnits)} to keep knee extension unchanged.`;
   };
 
+  const baseParams = {
+    bikeType: profile.id,
+    isDynamic,
+    isMtb,
+    hasDropper,
+    hasHeelDrop,
+    hasLowCadence,
+    hasHipBounce,
+    hasTightTdcHip,
+    strokeCount,
+    frameCount,
+    seatTubeDeg,
+    kneeFlex: roundInt(m.kneeFlex),
+    torso: roundInt(m.torso),
+    shoulder: roundInt(m.shoulder),
+    elbow: roundInt(m.elbow),
+    hip: roundInt(m.hip),
+    tdcHip: tdcHip !== null ? roundInt(tdcHip) : null,
+    minTdcHip,
+    footPitchDownDeg: footPitchDownDeg !== null ? roundInt(footPitchDownDeg) : null,
+    hipBounceMm: Math.round(hipBounceMm),
+    ankleRangeDeg: roundInt(ankleRangeDeg),
+    kopsOffsetMm: kopsOffsetMm !== null ? Math.round(kopsOffsetMm) : null,
+    cadenceRpm
+  };
+
   const recs = [];
 
   // 1. Saddle Height (Peak Extension Knee Flex + Masked High Saddle + Bike-Relative Hip Bounce mm)
@@ -562,7 +631,8 @@ export function generateRecommendations(
       detail: `${kneePrefix} (target ${kneeTarget.min}°–${kneeTarget.max}°).${heelNote} A low saddle increases patellar compression; never jump more than ${formatMm(5, safeUnits)} per stage.`,
       adjMm,
       metricSummary: `Knee ${roundInt(m.kneeFlex)}° → ${kneeTarget.ideal}°`,
-      preventsIds: ['knee_front']
+      preventsIds: ['knee_front'],
+      params: { ...baseParams, adjMm, stageMm: Math.min(5, adjMm), min: kneeTarget.min, max: kneeTarget.max, ideal: kneeTarget.ideal }
     }));
   } else if (m.kneeFlex < kneeTarget.min) {
     const adjMm = Math.min(35, Math.max(4, Math.round((kneeTarget.ideal - m.kneeFlex) * mmPerDeg)));
@@ -576,7 +646,8 @@ export function generateRecommendations(
       detail: `${kneePrefix} (target ${kneeTarget.min}°–${kneeTarget.max}°).${bounceNote} Over-extending strains hamstrings/IT band and causes pelvic rocking.${dropperNote}`,
       adjMm,
       metricSummary: `Knee ${roundInt(m.kneeFlex)}° → ${kneeTarget.ideal}°`,
-      preventsIds: ['knee_back', 'knee_outside', 'saddle_area', 'low_back']
+      preventsIds: ['knee_back', 'knee_outside', 'saddle_area', 'low_back'],
+      params: { ...baseParams, adjMm, stageMm: Math.min(5, adjMm), min: kneeTarget.min, max: kneeTarget.max, ideal: kneeTarget.ideal }
     }));
   } else if (maskedHighSaddle) {
     recs.push(makeRec({
@@ -588,7 +659,8 @@ export function generateRecommendations(
       detail: `${kneePrefix} looks green, but foot pitch drops to ${roundInt(footPitchDownDeg)}° toe-down (> 22°) at peak extension. Pointing toes masks an over-high saddle and overloads calves/Achilles.${dropperNote}`,
       adjMm: 4,
       metricSummary: `Foot Pitch ${roundInt(footPitchDownDeg)}° (>22°)`,
-      preventsIds: ['foot_achilles', 'knee_back', 'saddle_area']
+      preventsIds: ['foot_achilles', 'knee_back', 'saddle_area'],
+      params: { ...baseParams, adjMm: 4, min: kneeTarget.min, max: kneeTarget.max, ideal: kneeTarget.ideal }
     }));
   } else if (hasHipBounce) {
     const adjMm = hipBounceMm > 18 ? 6 : 4;
@@ -601,7 +673,8 @@ export function generateRecommendations(
       detail: `${kneePrefix} is in range, but bike-relative hip bounce measured ${formatMm(Math.round(hipBounceMm), safeUnits)} (target < ${formatMm(10, safeUnits)}). Lowering slightly calms pelvic rocking and saddle sores.${dropperNote}`,
       adjMm,
       metricSummary: `Bounce ${formatMm(Math.round(hipBounceMm), safeUnits)}`,
-      preventsIds: ['saddle_area', 'low_back', 'knee_back']
+      preventsIds: ['saddle_area', 'low_back', 'knee_back'],
+      params: { ...baseParams, adjMm, stageMm: Math.min(5, adjMm), min: kneeTarget.min, max: kneeTarget.max, ideal: kneeTarget.ideal }
     }));
   } else {
     const heelInfo = hasHeelDrop
@@ -615,7 +688,8 @@ export function generateRecommendations(
       headline: 'Keep current saddle height',
       detail: `${kneePrefix} — cleanly inside the ${kneeTarget.min}°–${kneeTarget.max}° band for ${profile.name}${isDynamic ? ` with steady hips (${formatMm(Math.round(hipBounceMm), safeUnits)} bounce)` : ''}.${heelInfo}`,
       metricSummary: `Knee ${roundInt(m.kneeFlex)}° (Optimal)`,
-      preventsIds: []
+      preventsIds: [],
+      params: { ...baseParams, min: kneeTarget.min, max: kneeTarget.max, ideal: kneeTarget.ideal }
     }));
   }
 
@@ -623,6 +697,8 @@ export function generateRecommendations(
   const hipStatus = evaluateStatus(m.hip, t.hip);
   if (m.hip < t.hip.min) {
     const adjMm = Math.min(15, Math.max(4, Math.round((t.hip.ideal - m.hip) * 0.8)));
+    const shiftMm = Math.min(adjMm, 5);
+    const coupledMm = Math.max(1, Math.round(shiftMm * cosSeatTube));
     const tdcNote = hasTightTdcHip ? ` Top-of-stroke hip angle also closes to ${roundInt(tdcHip)}° (< ${minTdcHip}°).` : '';
     recs.push(makeRec({
       priority: 2,
@@ -630,23 +706,27 @@ export function generateRecommendations(
       code: 'open_hip_angle',
       status: hipStatus,
       headline: formatStagedTarget(adjMm, 'Slide saddle forward by', safeUnits) + ' (or raise stack)',
-      detail: `Hip openness is tight (${roundInt(m.hip)}° ± 2° vs ${t.hip.min}°–${t.hip.max}°).${tdcNote}${couplingNote(Math.min(adjMm, 5), 'forward')}`,
+      detail: `Hip openness is tight (${roundInt(m.hip)}° ± 2° vs ${t.hip.min}°–${t.hip.max}°).${tdcNote}${couplingNote(shiftMm, 'forward')}`,
       adjMm,
       metricSummary: `Hip ${roundInt(m.hip)}° → ${t.hip.ideal}°`,
-      preventsIds: ['knee_front', 'low_back']
+      preventsIds: ['knee_front', 'low_back'],
+      params: { ...baseParams, adjMm, stageMm: shiftMm, shiftMm, coupledMm, dir: 'forward', min: t.hip.min, max: t.hip.max, ideal: t.hip.ideal }
     }));
   } else if (m.hip > t.hip.max) {
     const adjMm = Math.min(15, Math.max(4, Math.round((m.hip - t.hip.ideal) * 0.8)));
+    const shiftMm = Math.min(adjMm, 5);
+    const coupledMm = Math.max(1, Math.round(shiftMm * cosSeatTube));
     recs.push(makeRec({
       priority: 2,
       area: 'Saddle Fore-Aft & Hip Openness',
       code: 'close_hip_angle',
       status: hipStatus,
       headline: formatStagedTarget(adjMm, 'Shift saddle rearward by', safeUnits),
-      detail: `Hip openness is overly open (${roundInt(m.hip)}° ± 2° vs ${t.hip.min}°–${t.hip.max}°). Moving weight rearward onto sit bones unloads hands.${couplingNote(Math.min(adjMm, 5), 'back')}`,
+      detail: `Hip openness is overly open (${roundInt(m.hip)}° ± 2° vs ${t.hip.min}°–${t.hip.max}°). Moving weight rearward onto sit bones unloads hands.${couplingNote(shiftMm, 'back')}`,
       adjMm,
       metricSummary: `Hip ${roundInt(m.hip)}° → ${t.hip.ideal}°`,
-      preventsIds: ['hands_wrists', 'knee_back', 'saddle_area']
+      preventsIds: ['hands_wrists', 'knee_back', 'saddle_area'],
+      params: { ...baseParams, adjMm, stageMm: shiftMm, shiftMm, coupledMm, dir: 'back', min: t.hip.min, max: t.hip.max, ideal: t.hip.ideal }
     }));
   } else if (hasTightTdcHip) {
     recs.push(makeRec({
@@ -658,10 +738,12 @@ export function generateRecommendations(
       detail: `At the top of your pedal stroke, hip angle closes to ${roundInt(tdcHip)}° (target ≥ ${minTdcHip}° for ${profile.name}). Raise bars ${formatMmRange(10, 15, safeUnits)} or consider ${formatMmRange(2.5, 5, safeUnits)} shorter cranks to relieve hip-flexor pinching.`,
       adjMm: 10,
       metricSummary: `TDC Hip ${roundInt(tdcHip)}° → ≥${minTdcHip}°`,
-      preventsIds: ['low_back', 'knee_front']
+      preventsIds: ['low_back', 'knee_front'],
+      params: { ...baseParams, adjMm: 10, min: t.hip.min, max: t.hip.max, ideal: t.hip.ideal }
     }));
   } else if (!isMtb && kopsExtreme && Number.isFinite(kopsOffsetMm)) {
     const dir = kopsOffsetMm > 0 ? 'back' : 'forward';
+    const coupledMm = Math.max(1, Math.round(5 * cosSeatTube));
     recs.push(makeRec({
       priority: 2,
       area: 'Saddle Fore-Aft (Balance Check)',
@@ -671,7 +753,8 @@ export function generateRecommendations(
       detail: `Knee-to-spindle offset is an extreme road outlier (${kopsOffsetMm > 0 ? '+' : ''}${formatMm(Math.round(kopsOffsetMm), safeUnits)}). Run the Hands-Off Balance Test first; if unbalanced, shift saddle ${formatMm(5, safeUnits)} ${dir}.${couplingNote(5, dir)}`,
       adjMm: 5,
       metricSummary: `Offset ${kopsOffsetMm > 0 ? '+' : ''}${formatMm(Math.round(kopsOffsetMm), safeUnits)}`,
-      preventsIds: kopsOffsetMm > 0 ? ['hands_wrists', 'knee_front'] : ['knee_back']
+      preventsIds: kopsOffsetMm > 0 ? ['hands_wrists', 'knee_front'] : ['knee_back'],
+      params: { ...baseParams, adjMm: 5, shiftMm: 5, coupledMm, dir, min: t.hip.min, max: t.hip.max, ideal: t.hip.ideal }
     }));
   } else {
     const kopsTxt =
@@ -686,7 +769,8 @@ export function generateRecommendations(
       headline: 'Hip openness & saddle fore-aft look balanced',
       detail: `Hip angle (${roundInt(m.hip)}° ± 2°) sits inside ${t.hip.min}°–${t.hip.max}°${isDynamic && tdcHip ? ` with ${roundInt(tdcHip)}° TDC clearance` : ''}.${kopsTxt}`,
       metricSummary: `Hip ${roundInt(m.hip)}° (Optimal)`,
-      preventsIds: []
+      preventsIds: [],
+      params: { ...baseParams, min: t.hip.min, max: t.hip.max, ideal: t.hip.ideal }
     }));
   }
 
@@ -705,7 +789,8 @@ export function generateRecommendations(
       detail: `Torso angle (${roundInt(m.torso)}° ± 2° ${postureLabel} vs ${t.torso.min}°–${t.torso.max}°) is low. Add spacers, flip stem upward, or try ${barOption} to ease lumbar and neck load.`,
       adjMm,
       metricSummary: `Torso ${roundInt(m.torso)}° → ${t.torso.ideal}°`,
-      preventsIds: ['low_back', 'neck_shoulder', 'saddle_area']
+      preventsIds: ['low_back', 'neck_shoulder', 'saddle_area'],
+      params: { ...baseParams, adjMm, stageMm: Math.min(5, adjMm), min: t.torso.min, max: t.torso.max, ideal: t.torso.ideal }
     }));
   } else if (m.torso > t.torso.max) {
     const adjMm = Math.min(30, Math.max(5, Math.round((m.torso - t.torso.ideal) * 2.5)));
@@ -718,7 +803,8 @@ export function generateRecommendations(
       detail: `Torso posture (${roundInt(m.torso)}° ± 2° ${postureLabel} vs ${t.torso.min}°–${t.torso.max}°) is very upright, concentrating vertical load on sit bones and reducing front-wheel climbing traction.`,
       adjMm,
       metricSummary: `Torso ${roundInt(m.torso)}° → ${t.torso.ideal}°`,
-      preventsIds: ['saddle_area']
+      preventsIds: ['saddle_area'],
+      params: { ...baseParams, adjMm, stageMm: Math.min(5, adjMm), min: t.torso.min, max: t.torso.max, ideal: t.torso.ideal }
     }));
   } else {
     recs.push(makeRec({
@@ -729,7 +815,8 @@ export function generateRecommendations(
       headline: 'Handlebar height is well balanced',
       detail: `Torso inclination (${roundInt(m.torso)}° ± 2° ${postureLabel}) is inside the ${t.torso.min}°–${t.torso.max}° target band for ${profile.name}.`,
       metricSummary: `Torso ${roundInt(m.torso)}° (Optimal)`,
-      preventsIds: []
+      preventsIds: [],
+      params: { ...baseParams, min: t.torso.min, max: t.torso.max, ideal: t.torso.ideal }
     }));
   }
 
@@ -746,7 +833,8 @@ export function generateRecommendations(
       detail: `Shoulder-to-torso angle (${roundInt(m.shoulder)}° ± 2° ${postureLabel} vs ${t.shoulder.min}°–${t.shoulder.max}°) is stretched. Check saddle tilt (0° to −1°) first, then shorten stem—never slam the saddle forward just to fix reach.`,
       adjMm,
       metricSummary: `Shoulder ${roundInt(m.shoulder)}° → ${t.shoulder.ideal}°`,
-      preventsIds: ['hands_wrists', 'neck_shoulder', 'low_back']
+      preventsIds: ['hands_wrists', 'neck_shoulder', 'low_back'],
+      params: { ...baseParams, adjMm, stageMm: Math.min(5, adjMm), min: t.shoulder.min, max: t.shoulder.max, ideal: t.shoulder.ideal }
     }));
   } else if (m.shoulder < t.shoulder.min) {
     const adjMm = Math.min(25, Math.max(10, Math.round(((t.shoulder.ideal - m.shoulder) * 2.0) / 5) * 5));
@@ -759,7 +847,8 @@ export function generateRecommendations(
       detail: `Shoulder-to-torso angle (${roundInt(m.shoulder)}° ± 2° ${postureLabel} vs ${t.shoulder.min}°–${t.shoulder.max}°) is cramped. A slightly longer stem opens breathing and reduces shoulder bunching.`,
       adjMm,
       metricSummary: `Shoulder ${roundInt(m.shoulder)}° → ${t.shoulder.ideal}°`,
-      preventsIds: ['neck_shoulder']
+      preventsIds: ['neck_shoulder'],
+      params: { ...baseParams, adjMm, stageMm: Math.min(5, adjMm), min: t.shoulder.min, max: t.shoulder.max, ideal: t.shoulder.ideal }
     }));
   } else {
     recs.push(makeRec({
@@ -770,7 +859,8 @@ export function generateRecommendations(
       headline: 'Reach & stem length look dialed',
       detail: `Shoulder-to-torso angle (${roundInt(m.shoulder)}° ± 2° ${postureLabel}) is inside the ${t.shoulder.min}°–${t.shoulder.max}° range.`,
       metricSummary: `Shoulder ${roundInt(m.shoulder)}° (Optimal)`,
-      preventsIds: []
+      preventsIds: [],
+      params: { ...baseParams, min: t.shoulder.min, max: t.shoulder.max, ideal: t.shoulder.ideal }
     }));
   }
 
@@ -787,7 +877,8 @@ export function generateRecommendations(
       detail: `Elbows are nearly locked (${roundInt(m.elbow)}° ± 2° ${postureLabel} vs ${t.elbow.min}°–${t.elbow.max}°). Straight arms transmit road/trail shock into wrists, shoulders, and neck.`,
       adjMm,
       metricSummary: `Elbow ${roundInt(m.elbow)}° → ${t.elbow.ideal}°`,
-      preventsIds: ['hands_wrists', 'neck_shoulder']
+      preventsIds: ['hands_wrists', 'neck_shoulder'],
+      params: { ...baseParams, adjMm, min: t.elbow.min, max: t.elbow.max, ideal: t.elbow.ideal }
     }));
   } else if (m.elbow > t.elbow.max) {
     recs.push(makeRec({
@@ -798,7 +889,8 @@ export function generateRecommendations(
       headline: 'Check saddle tilt (0° to −1°) & handlebar height',
       detail: `Elbow bend is deep (${roundInt(m.elbow)}° ± 2° ${postureLabel} vs ${t.elbow.min}°–${t.elbow.max}°), fatiguing triceps/palms unless holding an intentional aero or attack stance.`,
       metricSummary: `Elbow ${roundInt(m.elbow)}° → ${t.elbow.ideal}°`,
-      preventsIds: ['hands_wrists']
+      preventsIds: ['hands_wrists'],
+      params: { ...baseParams, min: t.elbow.min, max: t.elbow.max, ideal: t.elbow.ideal }
     }));
   } else {
     recs.push(makeRec({
@@ -809,7 +901,8 @@ export function generateRecommendations(
       headline: 'Elbow bend is relaxed & shock-absorbing',
       detail: `Elbow flexion (${roundInt(m.elbow)}° ± 2° ${postureLabel}) is inside the ${t.elbow.min}°–${t.elbow.max}° comfort window.`,
       metricSummary: `Elbow ${roundInt(m.elbow)}° (Optimal)`,
-      preventsIds: []
+      preventsIds: [],
+      params: { ...baseParams, min: t.elbow.min, max: t.elbow.max, ideal: t.elbow.ideal }
     }));
   }
 
@@ -824,7 +917,8 @@ export function generateRecommendations(
       detail: `Ankling range reached ${roundInt(ankleRangeDeg)}° across the stroke (> 20° threshold), over-working calves and Achilles. Move cleats rearward toward midfoot and re-verify saddle height.${hasLowCadence ? ` Also spin an easier gear (${cadenceRpm} RPM → 80–95 RPM).` : ''}`,
       adjMm: 4,
       metricSummary: `Ankling ${roundInt(ankleRangeDeg)}° → ≤20°`,
-      preventsIds: ['foot_achilles', 'knee_front']
+      preventsIds: ['foot_achilles', 'knee_front'],
+      params: { ...baseParams, adjMm: 4 }
     }));
   } else if (hasLowCadence) {
     recs.push(makeRec({
@@ -835,7 +929,8 @@ export function generateRecommendations(
       headline: `Spin easier gear (${cadenceRpm} RPM → aim for 80–95 RPM)`,
       detail: `Your clip averaged ${cadenceRpm} RPM. Grinding below 70 RPM spikes patellofemoral knee force; pair higher cadence with a level saddle (0° to −1°) and neutral cleat float.`,
       metricSummary: `${cadenceRpm} RPM → 80–95 RPM`,
-      preventsIds: ['knee_front', 'foot_achilles']
+      preventsIds: ['knee_front', 'foot_achilles'],
+      params: { ...baseParams }
     }));
   } else if (isMtb) {
     const barRange = profile.id === 'mtb_xc'
@@ -849,7 +944,8 @@ export function generateRecommendations(
       headline: 'Set saddle tilt 0° to −2° & brake levers 30°–45° down',
       detail: `Keep wrists straight over brake levers, use 7°–12° bar backsweep (${barRange} width by height), and run midfoot pedal bias for descending control and calf relief.`,
       metricSummary: 'MTB Contact Baseline',
-      preventsIds: ['saddle_area', 'foot_achilles', 'hands_wrists']
+      preventsIds: ['saddle_area', 'foot_achilles', 'hands_wrists'],
+      params: { ...baseParams, barMin: profile.id === 'mtb_xc' ? 700 : 740, barMax: profile.id === 'mtb_xc' ? 760 : 800 }
     }));
   } else {
     recs.push(makeRec({
@@ -860,7 +956,8 @@ export function generateRecommendations(
       headline: `Set saddle level (0° to −1°) & cleats ${formatMmRange(3, 6, safeUnits)} behind ball of foot`,
       detail: 'A level saddle keeps weight on sit bones rather than hands; neutral cleat float (4.5°–6°) with rearward bias protects Achilles, forefoot, and knee tracking.',
       metricSummary: 'Contact-Point Baseline',
-      preventsIds: ['saddle_area', 'foot_achilles', 'hands_wrists', 'knee_inside']
+      preventsIds: ['saddle_area', 'foot_achilles', 'hands_wrists', 'knee_inside'],
+      params: { ...baseParams }
     }));
   }
 
@@ -937,7 +1034,7 @@ export function analyzeMtbAttackPosition(
   const leverTargetMax = Math.min(50, leverTargetMin + 10);
 
   const wideBarContextText = isWideBar
-    ? ` (${formatMm(barWidthMm, safeUnits)} wide bar detected — 2D side-view foreshortening allowance applied: ${MTB_ATTACK_TARGETS.wideBarNote})`
+    ? ` (${formatMm(barWidthMm, safeUnits)} wide bar detected — 2D side-view foreshortening allowance applied: wide bars (${formatMmRange(760, 800, safeUnits)}) spread your hands laterally, shortening effective reach and making arms look slightly straighter in 2D side view.)`
     : '';
 
   const checks = [
@@ -952,7 +1049,8 @@ export function analyzeMtbAttackPosition(
           ? `Hips are forward over the top tube — hinge hips cleanly back behind the BB and drop heels. ${MTB_ATTACK_TARGETS.flatGroundNote}`
           : hipToBbMm < hipMin
             ? `Weight is slightly far back for flat ground — modern long-and-slack MTBs need centered weight for front-tire grip. ${MTB_ATTACK_TARGETS.flatGroundNote}`
-            : `Centered athletic stance with balanced front-tire traction. ${MTB_ATTACK_TARGETS.flatGroundNote}`
+            : `Centered athletic stance with balanced front-tire traction. ${MTB_ATTACK_TARGETS.flatGroundNote}`,
+      params: { hipToBbMm, hipMin, hipMax, dir: hipToBbMm > hipMax ? 'forward' : hipToBbMm < hipMin ? 'back' : 'ok' }
     },
     {
       id: 'elbow_flex',
@@ -964,7 +1062,8 @@ export function analyzeMtbAttackPosition(
         ? `Locked arms (< ${lockedBelow}° bend) — reach may be too long or bars too low. Bend elbows out wide ("row/push-up" stance) or test a ${formatMm(10, safeUnits)} shorter stem / +${formatMm(15, safeUnits)} bar rise.`
         : elbowStatus === 'optimal'
           ? 'Great active suspension in your arms — ready to absorb trail hits.'
-          : `Slightly outside the ${elbowTarget.min}°–${elbowTarget.max}° athletic range — drop chest slightly and keep elbows wide.`) + wideBarContextText
+          : `Slightly outside the ${elbowTarget.min}°–${elbowTarget.max}° athletic range — drop chest slightly and keep elbows wide.`) + wideBarContextText,
+      params: { elbow: roundInt(m.elbow), min: elbowTarget.min, max: elbowTarget.max, lockedBelow, elbowLocked, isWideBar, barWidthMm }
     },
     {
       id: 'knee_flex',
@@ -977,7 +1076,8 @@ export function analyzeMtbAttackPosition(
           ? 'Legs are too straight — bend knees more and drop heels slightly to unlock trail suspension.'
           : m.kneeFlex > 45
             ? 'Deep squat stance — stand slightly taller to save quads on long descents.'
-            : 'Balanced knee bend for active trail absorption.'
+            : 'Balanced knee bend for active trail absorption.',
+      params: { kneeFlex: roundInt(m.kneeFlex), state: m.kneeFlex < 25 ? 'low' : m.kneeFlex > 45 ? 'high' : 'ok' }
     },
     {
       id: 'wrist_levers',
@@ -985,7 +1085,8 @@ export function analyzeMtbAttackPosition(
       valueText: `Forearm ~${Math.max(0, forearmDownDeg)}° down`,
       targetText: `Levers ${leverTargetMin}°–${leverTargetMax}° down`,
       status: forearmDownDeg >= 15 && forearmDownDeg <= 48 ? 'optimal' : 'borderline',
-      detail: `Rotate brake levers downward (${leverTargetMin}°–${leverTargetMax}°) so your forearm, wrist, and braking fingers form one straight line without upward wrist bend.`
+      detail: `Rotate brake levers downward (${leverTargetMin}°–${leverTargetMax}°) so your forearm, wrist, and braking fingers form one straight line without upward wrist bend.`,
+      params: { forearmDownDeg: Math.max(0, forearmDownDeg), leverTargetMin, leverTargetMax }
     },
     {
       id: 'bar_drop_context',
@@ -996,7 +1097,8 @@ export function analyzeMtbAttackPosition(
       detail:
         profile.id === 'mtb_xc'
           ? `XC typical bar height sits ${formatMmRange(15, 60, safeUnits)} below full climbing saddle height for steep-climb front-wheel weighting.`
-          : `Trail/Enduro bars typically sit from ${formatMm(15, safeUnits)} below up to ${formatMm(30, safeUnits)} above full saddle height for steep descending confidence.`
+          : `Trail/Enduro bars typically sit from ${formatMm(15, safeUnits)} below up to ${formatMm(30, safeUnits)} above full saddle height for steep descending confidence.`,
+      params: { bikeType: profile.id, min: profile.saddleBarDropRangeMm[0], max: profile.saddleBarDropRangeMm[1] }
     }
   ];
 
@@ -1004,6 +1106,7 @@ export function analyzeMtbAttackPosition(
   const warnCount = checks.filter((c) => c.status === 'borderline').length;
   const score = Math.max(40, Math.min(100, 100 - badCount * 22 - warnCount * 10));
   const colorToken = score >= 85 ? 'success' : score >= 68 ? 'warning' : 'error';
+  const tier = score >= 85 ? 'attack_dialed' : score >= 68 ? 'attack_good' : 'attack_needs_work';
   const headline =
     score >= 85
       ? 'Dialed MTB Attack Position'
@@ -1015,6 +1118,7 @@ export function analyzeMtbAttackPosition(
     mode: 'mtb_attack',
     bikeType: profile.id,
     score,
+    tier,
     colorToken,
     headline,
     metrics: m,
@@ -1724,7 +1828,8 @@ export function computeDynamicSummary(
       code: 'DYN_HIGH_SD',
       severity: 'borderline',
       title: `Noisy tracking / unsteady cadence (Peak Ext SD ${peakExtSdDeg.toFixed(1)}° > 2.5°)`,
-      detail: 'Peak knee extension varied noticeably between pedal strokes. Check the waveform plot below for spikes, verify pins, or re-film with brighter side lighting and steady cadence.'
+      detail: 'Peak knee extension varied noticeably between pedal strokes. Check the waveform plot below for spikes, verify pins, or re-film with brighter side lighting and steady cadence.',
+      params: { sd: peakExtSdDeg.toFixed(1) }
     });
   }
   if (bdcMetrics.kneeFlex < kneeTg.min) {
@@ -1733,7 +1838,8 @@ export function computeDynamicSummary(
       severity: 'adjust',
       title: `Peak leg extension too straight (${roundInt(bdcMetrics.kneeFlex)}° ± 2° < ${kneeTg.min}° target)`,
       detail: `Sub-frame interpolated across ${strokeCount} steady revolutions, over-extending strains hamstrings and drives pelvic rocking. Lower saddle in 3–5 mm stages.`,
-      painId: 'knee_back'
+      painId: 'knee_back',
+      params: { kneeFlex: roundInt(bdcMetrics.kneeFlex), min: kneeTg.min, max: kneeTg.max, strokeCount }
     });
   } else if (bdcMetrics.kneeFlex > kneeTg.max) {
     alerts.push({
@@ -1741,7 +1847,8 @@ export function computeDynamicSummary(
       severity: 'adjust',
       title: `Peak leg extension too flexed (${roundInt(bdcMetrics.kneeFlex)}° ± 2° > ${kneeTg.max}° target)`,
       detail: `Sub-frame interpolated across ${strokeCount} steady revolutions, excessive knee bend raises patellar stress. Raise saddle in 3–5 mm stages.`,
-      painId: 'knee_front'
+      painId: 'knee_front',
+      params: { kneeFlex: roundInt(bdcMetrics.kneeFlex), min: kneeTg.min, max: kneeTg.max, strokeCount }
     });
   } else if (maskedHighSaddle) {
     alerts.push({
@@ -1749,7 +1856,8 @@ export function computeDynamicSummary(
       severity: 'borderline',
       title: `Possible High Saddle — Toe-Down Compensation (${roundInt(footPitchDownDeg)}° > 22°)`,
       detail: `Peak knee extension (${roundInt(bdcMetrics.kneeFlex)}°) looks green only because you are pointing your toes down at the bottom of the stroke. Test lowering saddle 3–5 mm.`,
-      painId: 'foot_achilles'
+      painId: 'foot_achilles',
+      params: { footPitch: roundInt(footPitchDownDeg), kneeFlex: roundInt(bdcMetrics.kneeFlex) }
     });
   }
 
@@ -1759,7 +1867,8 @@ export function computeDynamicSummary(
       severity: 'borderline',
       title: `Heel Drop at Peak Extension (${roundInt(footPitchDownDeg)}° < 0°)`,
       detail: 'Heel drops below horizontal near peak extension — check for a slightly low saddle, tight calves, or midfoot cleat preference.',
-      painId: 'foot_achilles'
+      painId: 'foot_achilles',
+      params: { footPitch: roundInt(footPitchDownDeg) }
     });
   }
 
@@ -1769,7 +1878,8 @@ export function computeDynamicSummary(
       severity: 'borderline',
       title: `Unstable Ankle / Excessive Ankling (${roundInt(ankleRangeDeg)}° delta > 20°)`,
       detail: 'Large ankle rocking over-works calves and Achilles. Shift cleats 3–5 mm rearward and re-verify saddle height.',
-      painId: 'foot_achilles'
+      painId: 'foot_achilles',
+      params: { ankleRange: roundInt(ankleRangeDeg) }
     });
   }
 
@@ -1779,7 +1889,8 @@ export function computeDynamicSummary(
       severity: 'borderline',
       title: `Tight Min Closed Hip Angle at Top of Stroke (${roundInt(tdcMetrics.hip)}° < ${minTdcHip}°)`,
       detail: 'Closed hip angle across the top arc (330°–30°) causes hip-flexor pinching or lumbar rounding. Raise bars or consider shorter cranks.',
-      painId: 'low_back'
+      painId: 'low_back',
+      params: { tdcHip: roundInt(tdcMetrics.hip), minTdcHip }
     });
   }
 
@@ -1789,7 +1900,8 @@ export function computeDynamicSummary(
       severity: hipBounceMm > 18 ? 'adjust' : 'borderline',
       title: `Bike-Relative Hip Bounce: ${Math.round(hipBounceMm)} mm (${hipBounceMm > 18 ? '> 18 mm Red' : '10–18 mm Amber'})`,
       detail: 'Vertical pelvic rocking relative to the bike is the classic sign of a saddle slightly too high. Lower saddle 3–5 mm and re-film.',
-      painId: 'saddle_area'
+      painId: 'saddle_area',
+      params: { hipBounceMm: Math.round(hipBounceMm), red: hipBounceMm > 18 }
     });
   }
 
@@ -1799,7 +1911,8 @@ export function computeDynamicSummary(
       severity: 'borderline',
       title: `Knee-to-Spindle Offset Outlier (${kopsOffsetMm > 0 ? '+' : ''}${kopsOffsetMm} mm — Informational)`,
       detail: 'Run the Hands-Off Balance Test before moving your saddle; remember every 10 mm fore-aft shift changes effective saddle height ~3 mm.',
-      painId: kopsOffsetMm > 0 ? 'knee_front' : 'knee_back'
+      painId: kopsOffsetMm > 0 ? 'knee_front' : 'knee_back',
+      params: { kopsOffsetMm: Math.round(kopsOffsetMm) }
     });
   }
 
@@ -1809,7 +1922,8 @@ export function computeDynamicSummary(
       severity: 'borderline',
       title: `Low cadence grinding (${cadenceRpm} RPM)`,
       detail: 'Pedaling below 70 RPM multiplies patellofemoral force. Shift to an easier gear and aim for 80–95 RPM.',
-      painId: 'knee_front'
+      painId: 'knee_front',
+      params: { cadenceRpm }
     });
   }
 

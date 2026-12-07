@@ -11,6 +11,8 @@
  * - Non-obscuring top-center floating recording pill HUD + gimbal-lock-free horizon leveler
  */
 
+import { t } from './i18n.js?v=28';
+
 const LENS_PREF_KEY = 'velofit_cam_lens_v2';
 
 function loadSavedLensPrefs() {
@@ -166,9 +168,9 @@ export function createCameraController(elements, callbacks = {}) {
   }
 
   function getStartButtonLabel() {
-    if (mode === 'video') return `● Start ${timerSec}s → Record 7s (30fps)`;
-    if (mode === 'rear') return `● Start ${timerSec}s → Record 7s Rear`;
-    return `● Start ${timerSec}s Photo Timer`;
+    if (mode === 'video') return t('camShutterVideo', { sec: timerSec });
+    if (mode === 'rear') return t('camShutterRear', { sec: timerSec });
+    return t('camShutterPhoto', { sec: timerSec });
   }
 
   function setRecBarProgress(ratio) {
@@ -246,7 +248,7 @@ export function createCameraController(elements, callbacks = {}) {
   function updateBeepButton() {
     if (!beepBtn) return;
     beepBtn.setAttribute('aria-pressed', beepsEnabled ? 'true' : 'false');
-    beepBtn.textContent = beepsEnabled ? 'Sound: On' : 'Sound: Muted';
+    beepBtn.textContent = beepsEnabled ? t('camSoundOn') : t('camSoundMuted');
   }
 
   function updateOverlayHint() {
@@ -254,15 +256,11 @@ export function createCameraController(elements, callbacks = {}) {
     if (!hintEl) return;
     const isPortraitFeed = video && video.videoHeight > video.videoWidth;
     if (mode === 'rear') {
-      hintEl.textContent = 'Align rear tire & seatpost on green centerline · 1s warm-up, then 7s @ 30fps (210 frames)';
+      hintEl.textContent = t('camHintRear');
     } else if (mode === 'video') {
-      hintEl.textContent = isPortraitFeed
-        ? 'Rotate phone sideways (landscape) · 1.5s warm-up, then 7s @ 30fps (210 frames)'
-        : 'Align wheels on dashed line · 1.5s warm-up, then 7s @ 30fps (210 frames)';
+      hintEl.textContent = isPortraitFeed ? t('camHintVideoPortrait') : t('camHintVideoLand');
     } else {
-      hintEl.textContent = isPortraitFeed
-        ? 'Rotate phone sideways (landscape) · Camera-side crank at 6 o’clock (BDC)'
-        : "Align wheels on dashed line · Camera-side crank at 6 o'clock (BDC)";
+      hintEl.textContent = isPortraitFeed ? t('camHintPhotoPortrait') : t('camHintPhotoLand');
     }
   }
 
@@ -460,9 +458,7 @@ export function createCameraController(elements, callbacks = {}) {
 
     try {
       if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
-        throw new Error(
-          'Live camera is not available in this browser context. Tap "Phone Cam" or upload a clip instead.'
-        );
+        throw new Error(t('camPermErr'));
       }
 
       const savedPrefs = loadSavedLensPrefs();
@@ -523,15 +519,15 @@ export function createCameraController(elements, callbacks = {}) {
 
       if (startBtn) startBtn.disabled = false;
       if (flipBtn) {
-        flipBtn.textContent = facingMode === 'environment' ? 'Rear ↻' : 'Front ↻';
+        flipBtn.textContent = facingMode === 'environment' ? t('camFlipRear') : t('camFlipFront');
       }
     } catch (err) {
       if (myGen !== streamGen) return;
       if (errorEl) {
         errorEl.textContent =
           err && err.message
-            ? `${err.message} You can tap "Phone Cam" above to record with your built-in camera app.`
-            : 'Camera access was denied. Tap "Phone Cam" or upload a video from your gallery.';
+            ? `${err.message} — ${t('camPermErr')}`
+            : t('camPermErr');
         errorEl.classList.remove('vf-hidden');
       }
       if (startBtn) startBtn.disabled = true;
@@ -589,7 +585,7 @@ export function createCameraController(elements, callbacks = {}) {
   function startVideoRecording(recordSec = 7.0) {
     if (!stream || !video) {
       if (errorEl) {
-        errorEl.textContent = 'Camera stream is not ready. Try closing and reopening the camera.';
+        errorEl.textContent = t('camNotReadyErr');
         errorEl.classList.remove('vf-hidden');
       }
       return;
@@ -632,9 +628,9 @@ export function createCameraController(elements, callbacks = {}) {
       countdownEl.classList.add('vf-hidden');
       countdownEl.textContent = '';
     }
-    setRecHud('warmup', 'PEDAL…');
+    setRecHud('warmup', t('camWarmupStatus', { sec: (warmupMs / 1000).toFixed(1) }));
     if (startBtn) {
-      startBtn.textContent = '■ Stop & Analyze';
+      startBtn.textContent = t('camStopAnalyzeBtn');
       startBtn.dataset.counting = 'true';
       startBtn.dataset.recording = 'true';
     }
@@ -748,7 +744,8 @@ export function createCameraController(elements, callbacks = {}) {
 
       // Phase 1: Zero-allocation cadence warm-up so rider reaches steady RPM before grabbing frames
       if (elapsedMs < warmupMs) {
-        setRecHud('warmup', 'PEDAL…');
+        const remWarm = Math.max(0, (warmupMs - elapsedMs) / 1000).toFixed(1);
+        setRecHud('warmup', t('camWarmupStatus', { sec: remWarm }));
         setRecBarProgress(0);
         scheduleNext();
         return;
@@ -764,7 +761,7 @@ export function createCameraController(elements, callbacks = {}) {
       setRecBarProgress(recElapsedMs / recordMs);
 
       const secsLeft = Math.max(0, Math.ceil((recordMs - recElapsedMs) / 1000));
-      setRecHud('recording', `REC ${secsLeft}s · ${capturedFrames.length}/${maxFrames}`);
+      setRecHud('recording', t('camRecStatus', { sec: secsLeft, cur: capturedFrames.length, total: maxFrames }));
 
       // Hardware-synced 30 fps (0.72 * 33.33ms = 24ms locks cleanly to 30Hz and every 2nd 60Hz frame)
       if (now - lastGrabPerfMs >= minFrameGapMs * 0.72) {
@@ -845,7 +842,7 @@ export function createCameraController(elements, callbacks = {}) {
       countdownEl.classList.remove('vf-hidden');
     }
     if (startBtn) {
-      startBtn.textContent = 'Cancel Timer';
+      startBtn.textContent = t('camCancelTimerBtn');
       startBtn.dataset.counting = 'true';
     }
     playBeep(660, 90);
@@ -907,7 +904,9 @@ export function createCameraController(elements, callbacks = {}) {
     }
     if (badge) {
       const deg = Math.round(smoothedTilt);
-      badge.textContent = isLevel ? `LEVEL ${deg}°` : `TILT ${deg > 0 ? '+' : ''}${deg}°`;
+      badge.textContent = isLevel
+        ? t('camLevelOk', { deg })
+        : t('camTiltVal', { deg: `${deg > 0 ? '+' : ''}${deg}` });
       badge.classList.toggle('vf-cam-pill--warn', !isLevel);
     }
   }
@@ -917,6 +916,25 @@ export function createCameraController(elements, callbacks = {}) {
     setTimeout(syncOverlayRect, 160);
   }
 
+  function applyTitleAndIdleLevel() {
+    const titleEl = getEl('camera-modal-title');
+    if (titleEl) {
+      titleEl.textContent =
+        mode === 'rear'
+          ? t('camTitleRear')
+          : mode === 'video'
+            ? t('camTitleSide')
+            : t('camTitlePhoto');
+    }
+    if (flipBtn) {
+      flipBtn.textContent = facingMode === 'environment' ? t('camFlipRear') : t('camFlipFront');
+    }
+    const levelBadge = getEl('camera-level-badge');
+    if (levelBadge && smoothedTilt === null) {
+      levelBadge.textContent = t('camLevelHold');
+    }
+  }
+
   function open(initialTimerSec, openMode = 'photo') {
     mode = openMode === 'video' ? 'video' : openMode === 'rear' ? 'rear' : 'photo';
     smoothedTilt = null;
@@ -924,15 +942,7 @@ export function createCameraController(elements, callbacks = {}) {
     if (initialTimerSec && [5, 10, 15].includes(initialTimerSec)) {
       timerSec = initialTimerSec;
     }
-    const titleEl = getEl('camera-modal-title');
-    if (titleEl) {
-      titleEl.textContent =
-        mode === 'rear'
-          ? 'Rear-View · 7s @ 30fps'
-          : mode === 'video'
-            ? 'Solo Video · 7s @ 30fps'
-            : 'Self-Timer Photo';
-    }
+    applyTitleAndIdleLevel();
 
     const guideSide = getEl('camera-guide-side');
     const guideRear = getEl('camera-guide-rear');
@@ -946,7 +956,7 @@ export function createCameraController(elements, callbacks = {}) {
     }
     const levelBadge = getEl('camera-level-badge');
     if (levelBadge) {
-      levelBadge.textContent = 'HOLD LEVEL';
+      levelBadge.textContent = t('camLevelHold');
       levelBadge.classList.remove('vf-cam-pill--warn');
     }
 
@@ -1051,6 +1061,16 @@ export function createCameraController(elements, callbacks = {}) {
   return {
     open,
     close,
+    refreshLocale() {
+      applyTitleAndIdleLevel();
+      updateOverlayHint();
+      updateBeepButton();
+      if (startBtn) {
+        if (countdownId !== null) startBtn.textContent = t('camCancelTimerBtn');
+        else if (isRecording) startBtn.textContent = t('camStopAnalyzeBtn');
+        else startBtn.textContent = getStartButtonLabel();
+      }
+    },
     isOpen: () => !modal.classList.contains('vf-hidden')
   };
 }

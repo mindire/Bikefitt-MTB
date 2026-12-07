@@ -10,7 +10,8 @@
  */
 
 import { BIKE_PROFILES, LANDMARK_META, LANDMARK_ORDER, getDisciplineTargets } from './kb.js?v=25';
-import { computeMetrics, evaluateStatus } from './biomechanics.js?v=27';
+import { computeMetrics, evaluateStatus } from './biomechanics.js?v=28';
+import { t, tLandmark } from './i18n.js?v=28';
 
 const SKELETON_SEGMENTS = [
   ['ankle', 'knee'],
@@ -361,7 +362,7 @@ export function createCanvasEditor(canvas, callbacks = {}) {
 
       // Idle short joint label (always readable, offset away from angle pills)
       if (!isDragging) {
-        const shortText = LANDMARK_META[k]?.shortLabel || k;
+        const shortText = tLandmark(k)?.shortLabel || LANDMARK_META[k]?.shortLabel || k;
         ctx.font = '600 11px system-ui, -apple-system, sans-serif';
         const lw = ctx.measureText(shortText).width;
         const lx = Math.max(4, Math.min(w - lw - 10, pt.x - lw / 2));
@@ -498,18 +499,20 @@ export function createCanvasEditor(canvas, callbacks = {}) {
       if (hasScaleLine) {
         const sP1 = calibration.scaleP1 || calibration.p1;
         const sP2 = calibration.scaleP2 || calibration.p2;
-        const tA = sMode === 'crank' ? 'BB' : sMode === 'rim' ? 'Rim 1' : 'Axle 1';
-        const tB = sMode === 'crank' ? 'Pedal' : sMode === 'rim' ? 'Rim 2' : 'Axle 2';
+        const tA = sMode === 'crank' ? t('calCanvasBb') : sMode === 'rim' ? t('calCanvasRim1') : t('calCanvasAxle1');
+        const tB = sMode === 'crank' ? t('calCanvasPedal') : sMode === 'rim' ? t('calCanvasRim2') : t('calCanvasAxle2');
+        const signedTilt = `${calibration.tiltDeg > 0 ? '+' : ''}${calibration.tiltDeg.toFixed(1)}`;
         const lbl =
           sMode === 'axles' && calibration.hasAutoLevel
-            ? `Level ${calibration.tiltDeg > 0 ? '+' : ''}${calibration.tiltDeg.toFixed(1)}° · ${calibration.mmPerPx.toFixed(2)} mm/px`
-            : `Scale ${calibration.mmPerPx.toFixed(2)} mm/px`;
+            ? `${t('calAutoLeveled', { deg: signedTilt })} · ${calibration.mmPerPx.toFixed(2)} mm/px`
+            : `${t('calScaleWord')} ${calibration.mmPerPx.toFixed(2)} mm/px`;
         drawCalLine(sP1, sP2, '#38bdf8', tA, tB, lbl);
       }
 
       if (hasSeparateLevel) {
-        const lvlLbl = `Floor ${calibration.tiltDeg > 0 ? '+' : ''}${calibration.tiltDeg.toFixed(1)}°`;
-        drawCalLine(calibration.levelP1, calibration.levelP2, '#2fb373', 'Floor 1', 'Floor 2', lvlLbl);
+        const signedTilt = `${calibration.tiltDeg > 0 ? '+' : ''}${calibration.tiltDeg.toFixed(1)}`;
+        const lvlLbl = `${t('calCanvasFloorLbl')} ${signedTilt}°`;
+        drawCalLine(calibration.levelP1, calibration.levelP2, '#2fb373', t('calCanvasFloor1'), t('calCanvasFloor2'), lvlLbl);
       }
       ctx.restore();
     }

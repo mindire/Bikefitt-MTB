@@ -14,7 +14,8 @@ import {
   REAR_VIEW_SPIN_QFACTOR_NOTE,
   getDisciplineTargets
 } from './kb.js?v=25';
-import { computeDynamicSummary } from './biomechanics.js?v=27';
+import { computeDynamicSummary } from './biomechanics.js?v=28';
+import { t } from './i18n.js?v=28';
 import { SIDE_INDICES, mapPoseToVeloFitLandmarks } from './pose-postprocessor.js?v=21';
 
 const SKELETON_SEGS = [
@@ -1020,23 +1021,29 @@ export async function analyzeRearViewFrames(rawFrames, poseService, {
   const findings = [];
   if (pelvicDropDeg > 7) {
     findings.push({
+      code: 'REAR_ROCK_HIGH',
       severity: 'adjust',
       title: `High Lateral Pelvic Rocking (${pelvicDropDeg.toFixed(1)}° > 7° Red)`,
       detail: 'Hips rock noticeably side-to-side across the stroke — strong sign of a saddle 4–8 mm too high (drives lumbar strain & saddle sores). Lower in 3–5 mm stages.',
-      painId: 'saddle_area'
+      painId: 'saddle_area',
+      params: { deg: pelvicDropDeg.toFixed(1) }
     });
   } else if (pelvicDropDeg >= 4) {
     findings.push({
+      code: 'REAR_ROCK_AMBER',
       severity: 'borderline',
       title: `Borderline Pelvic Rocking (${pelvicDropDeg.toFixed(1)}° · 4°–7° Amber)`,
       detail: 'Mild hip drop detected. Test lowering saddle 3 mm and re-check alongside side-view peak extension.',
-      painId: 'low_back'
+      painId: 'low_back',
+      params: { deg: pelvicDropDeg.toFixed(1) }
     });
   } else {
     findings.push({
+      code: 'REAR_ROCK_OK',
       severity: 'optimal',
       title: `Stable Pelvis (${pelvicDropDeg.toFixed(1)}° < 4° Green)`,
-      detail: 'Pelvic rocking stays under 4° — hips remain level and stable on the saddle.'
+      detail: 'Pelvic rocking stays under 4° — hips remain level and stable on the saddle.',
+      params: { deg: pelvicDropDeg.toFixed(1) }
     });
   }
 
@@ -1044,23 +1051,29 @@ export async function analyzeRearViewFrames(rawFrames, poseService, {
   const maxOutwardMm = Math.min(leftKneeMm, rightKneeMm);
   if (maxInwardMm > 18) {
     findings.push({
+      code: 'REAR_VALGUS',
       severity: 'borderline',
       title: `Inward Knee Collapse / Valgus (+${maxInwardMm} mm toward frame)`,
       detail: 'Knee dives inward relative to the ankle plumb line (often peaking near TDC). Check arch-support insoles, narrow Q-factor, cleat rotation, and hip mobility.',
-      painId: 'knee_inside'
+      painId: 'knee_inside',
+      params: { mm: maxInwardMm }
     });
   } else if (maxOutwardMm < -18) {
     findings.push({
+      code: 'REAR_VARUS',
       severity: 'borderline',
       title: `Outward Knee Bow / Varus (${maxOutwardMm} mm away from frame)`,
       detail: 'Knee tracks outward outside the ankle line. Check for tight TDC hip impingement (raise bars / shorter cranks), wide cleat stance, or +2 mm pedal spacers.',
-      painId: 'knee_outside'
+      painId: 'knee_outside',
+      params: { mm: maxOutwardMm }
     });
   } else {
     findings.push({
+      code: 'REAR_SYMMETRIC',
       severity: 'optimal',
       title: 'Clean Vertical Knee Tracking (Within ±18 mm)',
-      detail: 'Both knees track cleanly over the ankle vertical line without excessive inward valgus collapse or outward varus bow.'
+      detail: 'Both knees track cleanly over the ankle vertical line without excessive inward valgus collapse or outward varus bow.',
+      params: { mm: 0 }
     });
   }
 
@@ -1384,8 +1397,8 @@ export function drawAngleGraph(canvas, summary, currentIdx = 0, totalScrubberFra
       tdcNudge = 12;
     }
   }
-  drawMarker(summary.bdcIndex, 'EXT', '#4ade80', extNudge);
-  drawMarker(summary.tdcIndex, 'TDC', '#f59e0b', tdcNudge);
+  drawMarker(summary.bdcIndex, t('graphExtLabel'), '#4ade80', extNudge);
+  drawMarker(summary.tdcIndex, t('graphTdcLabel'), '#f59e0b', tdcNudge);
 
   // Active playhead
   const playRatio =
@@ -1403,12 +1416,18 @@ export function drawAngleGraph(canvas, summary, currentIdx = 0, totalScrubberFra
   // Legend & rate indicator
   const narrowDock = w < 390;
   ctx.fillStyle = '#4ade80';
-  ctx.fillText(narrowDock ? '— Knee' : '— Knee Flex', padL, h - 5);
+  ctx.fillText(narrowDock ? t('graphKneeShort') : t('graphKneeFlex'), padL, h - 5);
   ctx.fillStyle = '#f59e0b';
-  ctx.fillText(narrowDock ? '— Hip' : '— Hip Angle', padL + (narrowDock ? 56 : 84), h - 5);
+  ctx.fillText(narrowDock ? t('graphHipShort') : t('graphHipAngle'), padL + (narrowDock ? 56 : 84), h - 5);
   ctx.fillStyle = '#98a89f';
   ctx.textAlign = 'right';
-  ctx.fillText(narrowDock ? `${n}f @ ${summary.fps || 30}fps` : `${n} frames @ ${summary.fps || 30}fps`, w - padR, h - 5);
+  ctx.fillText(
+    narrowDock
+      ? t('graphFramesRateShort', { n, fps: summary.fps || 30 })
+      : t('graphFramesRate', { n, fps: summary.fps || 30 }),
+    w - padR,
+    h - 5
+  );
   ctx.textAlign = 'left';
 }
 
@@ -1541,25 +1560,35 @@ export function drawSanityWaveform(canvas, summary, bikeType = null) {
 
   // Top bar: SD repeatability & frame count @ fps (narrow-safe layout)
   const narrowWf = gw < 300;
+  const sdStatus = narrowWf
+    ? t(summary.highTrackingNoise ? 'wfNoisyShort' : 'wfCleanShort')
+    : t(summary.highTrackingNoise ? 'wfNoisyFull' : 'wfCleanFull');
   const sdTxt = Number.isFinite(summary.peakExtSdDeg)
-    ? narrowWf
-      ? `SD ${summary.peakExtSdDeg.toFixed(1)}° ${summary.highTrackingNoise ? '(>2.5°)' : '(≤2.5°)'}`
-      : `Peak Ext SD: ${summary.peakExtSdDeg.toFixed(1)}° ${summary.highTrackingNoise ? '(Noisy >2.5°)' : '(Clean ≤2.5°)'}`
-    : `${summary.strokeCount || 1} steady rev`;
+    ? t(narrowWf ? 'wfPeakSdShort' : 'wfPeakSdFull', {
+        sd: summary.peakExtSdDeg.toFixed(1),
+        status: sdStatus
+      })
+    : t('wfSteadyRev', { count: summary.strokeCount || 1 });
   ctx.fillStyle = summary.highTrackingNoise ? '#f59e0b' : '#4ade80';
   ctx.font = 'bold 10px ui-monospace, monospace';
   ctx.fillText(sdTxt, padL, 14);
 
   ctx.fillStyle = '#98a89f';
   ctx.textAlign = 'right';
-  ctx.fillText(narrowWf ? `${n}f @ ${summary.fps || 30}fps` : `${n} frames @ ${summary.fps || 30} fps`, padL + gw, 14);
+  ctx.fillText(
+    narrowWf
+      ? t('graphFramesRateShort', { n, fps: summary.fps || 30 })
+      : t('graphFramesRate', { n, fps: summary.fps || 30 }),
+    padL + gw,
+    14
+  );
   ctx.textAlign = 'left';
 
   // Bottom legend
   ctx.fillStyle = '#4ade80';
-  ctx.fillText(narrowWf ? '— Knee (°)' : '— Knee Flex (°)', padL, h - 5);
+  ctx.fillText(narrowWf ? t('graphKneeDegShort') : t('graphKneeDeg'), padL, h - 5);
   if (hasPitch) {
     ctx.fillStyle = '#f59e0b';
-    ctx.fillText(narrowWf ? '— Foot (°)' : '— Foot Pitch (°)', padL + (narrowWf ? 76 : 102), h - 5);
+    ctx.fillText(narrowWf ? t('graphFootDegShort') : t('graphFootDeg'), padL + (narrowWf ? 76 : 102), h - 5);
   }
 }
