@@ -48,7 +48,7 @@ import { createDemoRider, getDefaultLandmarks } from './demo-generator.js';
 import { POSE_STATES, createPoseService } from './pose-service.js?v=21';
 import { compressPhotoForStorage, storage } from './storage.js?v=25';
 import { createCanvasEditor, loadNormalizedImage } from './canvas-editor.js?v=25';
-import { createCameraController } from './camera.js?v=25';
+import { createCameraController } from './camera.js?v=26';
 import { createHistoryController } from './history-ui.js?v=25';
 import {
   analyzeCapturedFrames,
@@ -60,7 +60,7 @@ import {
   drawDynamicFrame,
   drawSanityWaveform,
   refineYellowTapeMarkers
-} from './video-analyzer.js?v=25';
+} from './video-analyzer.js?v=26';
 import {
   renderInteractivePainMap,
   renderPainZoneSvg,
@@ -1458,7 +1458,7 @@ async function handleVideoUpload(file) {
   try {
     const clip = await analyzeVideoFile(file, poseService, {
       fps: 15,
-      maxSeconds: 10,
+      maxSeconds: 6,
       bikeType: state.bikeType,
       enableTapeSnap,
       onProgress: (ratio, cur, total) => {
@@ -1469,11 +1469,9 @@ async function handleVideoUpload(file) {
       }
     });
     if (progWrap) progWrap.classList.add('vf-hidden');
-    const samples = clip.denseFrames?.length || clip.frames.length;
-    const rate = clip.denseFps || clip.fps;
     activateDynamicClip(
       clip,
-      `Dynamic ${rate} fps AI analyzed ${samples} samples (${clip.summary?.strokeCount || 1} steady revs) — auto-jumped to Peak Extension.`
+      `Dynamic ${clip.fps} fps AI analyzed ${clip.frames.length} frames (${clip.summary?.strokeCount || 1} steady revs) — auto-jumped to Peak Extension.`
     );
   } catch (err) {
     if (progWrap) progWrap.classList.add('vf-hidden');
@@ -1499,15 +1497,13 @@ async function handleLiveVideoFrames({ frames, width, height, fps, cameraRollDeg
         const pct = Math.round(ratio * 100);
         if (progBar) progBar.style.width = `${pct}%`;
         if (progPct) progPct.textContent = `${pct}%`;
-        if (progTxt) progTxt.textContent = `Analyzing keyframe ${cur}/${total} (+ 30 fps HSV fine pass)…`;
+        if (progTxt) progTxt.textContent = `Analyzing frame ${cur}/${total} @ ${fps} fps…`;
       }
     });
     if (progWrap) progWrap.classList.add('vf-hidden');
-    const samples = clip.denseFrames?.length || clip.frames.length;
-    const rate = clip.denseFps || clip.fps;
     activateDynamicClip(
       clip,
-      `Solo ${rate} fps clip analyzed (${samples} samples · ${clip.summary?.strokeCount || 1} steady revs) — auto-jumped to Peak Extension.`
+      `Solo ${clip.fps} fps clip analyzed (${clip.frames.length} frames · ${clip.summary?.strokeCount || 1} steady revs) — auto-jumped to Peak Extension.`
     );
   } catch (err) {
     if (progWrap) progWrap.classList.add('vf-hidden');

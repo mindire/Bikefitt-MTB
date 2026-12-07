@@ -168,7 +168,7 @@ export function createCameraController(elements, callbacks = {}) {
   }
 
   function getStartButtonLabel() {
-    if (mode === 'video') return `● Start ${timerSec}s → Record 8s`;
+    if (mode === 'video') return `● Start ${timerSec}s → Record 5.5s`;
     if (mode === 'rear') return `● Start ${timerSec}s → Record 5s`;
     return `● Start ${timerSec}s Photo Timer`;
   }
@@ -239,8 +239,8 @@ export function createCameraController(elements, callbacks = {}) {
       hintEl.textContent = 'Align rear tire & seatpost on green centerline · Pedal smoothly 5s';
     } else if (mode === 'video') {
       hintEl.textContent = isPortraitFeed
-        ? 'Rotate phone sideways (landscape) · Pedal 8s (first 2s & last 1s auto-trimmed)'
-        : 'Align wheels on dashed line · Pedal smoothly 8s (first 2s & last 1s auto-trimmed)';
+        ? 'Rotate phone sideways (landscape) · Start pedaling before beep, holds 5.5s steady @ 15fps'
+        : 'Align wheels on dashed line · Start pedaling at beep (1.5s warm-up + 5.5s @ 15fps)';
     } else {
       hintEl.textContent = isPortraitFeed
         ? 'Rotate phone sideways (landscape) · Camera-side crank at 6 o’clock (BDC)'
@@ -547,13 +547,15 @@ export function createCameraController(elements, callbacks = {}) {
   }
 
   /**
-   * Hardware-synced dual-resolution video frame recorder using requestVideoFrameCallback
+   * Hardware-synced 15 fps 1:1 video recorder using requestVideoFrameCallback
    * (with requestAnimationFrame fallback) and true performance.now() timestamps.
-   * - Side-view video: 8s @ 30 fps (~240 fine 320px frames for Pass-2 HSV tracking, plus ~48 crisp 640px keyframes for AI & scrubber)
-   * - Rear-view video: 5s @ 12 fps (~60 crisp frames)
-   * - Captures median device gravity roll angle (`cameraRollDeg`) for trainer/spin/rear-view auto-leveling!
+   * - Keeps ideal 60 fps camera shutter to eliminate indoor motion blur
+   * - Side-view video: 1.5s zero-allocation cadence warm-up -> 5.5s steady 15 fps (~82 crisp 1:1 frames = 7-8 revs)
+   * - Rear-view video: 1.0s warm-up -> 5.0s @ 12 fps (~60 crisp frames)
+   * - Every captured frame gets a real MediaPipe pose detection (zero 6 fps chord shortcutting & zero mobile RAM bloat!)
+   * - Captures median device gravity roll angle (`cameraRollDeg`) for trainer/spin/rear-view auto-leveling
    */
-  function startVideoRecording(recordSec = 8) {
+  function startVideoRecording(recordSec = 5.5) {
     if (!stream || !video) {
       if (errorEl) {
         errorEl.textContent = 'Camera stream is not ready. Try closing and reopening the camera.';
@@ -563,25 +565,29 @@ export function createCameraController(elements, callbacks = {}) {
     }
 
     const isRear = mode === 'rear';
-    const targetFps = isRear ? 12 : 30;
-    const keyframeStride = isRear ? 1 : 5; // Every 5th frame (~6 fps -> ~48 crisp AI keyframes over 8s)
+    const warmupMs = isRear ? 1000 : 1500;
+    const recordMs = recordSec * 1000;
+    const totalMs = warmupMs + recordMs;
+    const targetFps = isRear ? 12 : 15;
     const minFrameGapMs = 1000 / targetFps;
-    const maxFrames = Math.round(recordSec * targetFps) + 4;
+    const maxFrames = Math.round(recordSec * targetFps) + 2;
     const capturedFrames = [];
     const rollSamples = [];
     let finalW = 0;
     let finalH = 0;
     const startPerfMs = performance.now();
+    let recStartPerfMs = null;
     let lastGrabPerfMs = -Infinity;
     let handleId = null;
+    let beepedRecStart = false;
     const useRVFC = typeof video.requestVideoFrameCallback === 'function';
 
     isRecording = true;
-    playBeep(1040, 140);
+    playBeep(880, 120);
     setRecBarProgress(0);
 
     if (countdownEl) {
-      countdownEl.textContent = `REC ${recordSec}s`;
+      countdownEl.textContent = 'PEDAL…';
       countdownEl.classList.remove('vf-hidden');
     }
     if (startBtn) {
@@ -611,8 +617,9 @@ export function createCameraController(elements, callbacks = {}) {
       recFinishFn = null;
       setRecBarProgress(null);
 
-      const actualDurSec = Math.max(0.2, (performance.now() - startPerfMs) / 1000);
-      const effectiveFps = Math.max(5, Math.min(60, Math.round(capturedFrames.length / actualDurSec)));
+      const recBasis = recStartPerfMs ?? startPerfMs;
+      const actualDurSec = Math.max(0.2, (performance.now() - recBasis) / 1000);
+      const effectiveFps = Math.max(6, Math.min(24, Math.round(capturedFrames.length / actualDurSec)));
       let cameraRollDeg = null;
       if (rollSamples.length > 0) {
         const sorted = rollSamples.slice().sort((a, b) => a - b);
@@ -661,50 +668,56 @@ export function createCameraController(elements, callbacks = {}) {
 
       const now = performance.now();
       const elapsedMs = now - startPerfMs;
-      setRecBarProgress(elapsedMs / (recordSec * 1000));
 
-      const secsLeft = Math.max(0, Math.ceil((recordSec * 1000 - elapsedMs) / 1000));
-      if (countdownEl) {
-        countdownEl.textContent = `REC ${secsLeft}s`;
-      }
       if (typeof smoothedTilt === 'number' && Number.isFinite(smoothedTilt)) {
         rollSamples.push(smoothedTilt);
       }
 
-      // Grab hardware-synced frame at target 30 fps (side) / 12 fps (rear) spacing
-      if (now - lastGrabPerfMs >= minFrameGapMs * 0.85) {
+      // Phase 1: Zero-allocation cadence warm-up so rider settles into steady RPM before grabbing frames
+      if (elapsedMs < warmupMs) {
+        if (countdownEl) countdownEl.textContent = 'PEDAL…';
+        setRecBarProgress(0);
+        scheduleNext();
+        return;
+      }
+
+      if (!beepedRecStart) {
+        beepedRecStart = true;
+        recStartPerfMs = now;
+        playBeep(1100, 130);
+      }
+
+      const recElapsedMs = now - (recStartPerfMs || now);
+      setRecBarProgress(recElapsedMs / recordMs);
+
+      const secsLeft = Math.max(0, Math.ceil((recordMs - recElapsedMs) / 1000));
+      if (countdownEl) {
+        countdownEl.textContent = `REC ${secsLeft}s`;
+      }
+
+      // Grab hardware-synced 1:1 frame strictly at 15 fps (side) / 12 fps (rear) with real timestamp
+      if (now - lastGrabPerfMs >= minFrameGapMs * 0.88) {
         const vw = video.videoWidth;
         const vh = video.videoHeight;
         if (vw > 0 && vh > 0) {
-          const idx = capturedFrames.length;
-          const isKeyframe = idx % keyframeStride === 0;
-          const maxDim = isKeyframe ? 640 : 320;
-          const scale = Math.min(1, maxDim / Math.max(vw, vh));
+          const scale = Math.min(1, 640 / Math.max(vw, vh));
           const cw = Math.max(2, Math.round(vw * scale));
           const ch = Math.max(2, Math.round(vh * scale));
-          if (isKeyframe) {
-            finalW = cw;
-            finalH = ch;
-          } else if (!finalW) {
-            const fullScale = Math.min(1, 640 / Math.max(vw, vh));
-            finalW = Math.max(2, Math.round(vw * fullScale));
-            finalH = Math.max(2, Math.round(vh * fullScale));
-          }
+          finalW = cw;
+          finalH = ch;
           const c = document.createElement('canvas');
           c.width = cw;
           c.height = ch;
           c.getContext('2d').drawImage(video, 0, 0, vw, vh, 0, 0, cw, ch);
           capturedFrames.push({
-            timeSec: Math.round(elapsedMs) / 1000,
-            image: isKeyframe ? c : null,
-            trackImage: c,
-            isKeyframe
+            timeSec: Math.round(recElapsedMs) / 1000,
+            image: c
           });
           lastGrabPerfMs = now;
         }
       }
 
-      if (elapsedMs >= recordSec * 1000 || capturedFrames.length >= maxFrames) {
+      if (elapsedMs >= totalMs || capturedFrames.length >= maxFrames) {
         finishRecording();
         return;
       }
@@ -741,7 +754,7 @@ export function createCameraController(elements, callbacks = {}) {
         clearInterval(countdownId);
         countdownId = null;
         if (mode === 'video') {
-          startVideoRecording(8);
+          startVideoRecording(5.5);
         } else if (mode === 'rear') {
           startVideoRecording(5);
         } else {
@@ -817,7 +830,7 @@ export function createCameraController(elements, callbacks = {}) {
         mode === 'rear'
           ? '5s Rear-View'
           : mode === 'video'
-            ? 'Solo Video (8s · 30fps)'
+            ? 'Solo Video (5.5s · 15fps)'
             : 'Self-Timer Photo';
     }
 

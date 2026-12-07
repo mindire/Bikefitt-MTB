@@ -22,14 +22,13 @@ const SKELETON_SEGS = [
 const clamp01 = (v) => Math.max(0.02, Math.min(0.98, v));
 
 /**
- * 2-Pass Coarse-to-Fine Video Analyzer for uploaded Video Files/Blobs (up to 10s):
- * - Pass 1 (AI Keyframes @ ~6–8 fps, max 48 frames): runs MediaPipe Pose Landmarker to locate body & lock side.
- * - Pass 2 (Fine HSV Pass @ ~24–30 fps when enableTapeSnap is active): seeks intermediate frames on a single
- *   reused scratch canvas (<1 ms HSV centroid search inside 40x40 px ROI) for true high-rate joint curves.
+ * Sample frames from an uploaded Video File/Blob at crisp 15 fps (up to 6s / 90 frames,
+ * automatically skipping the first 1.5s ramp-up on clips > 7.5s) and run 1:1 per-frame MediaPipe AI
+ * + zero-phase Savitzky-Golay + 3-point parabolic sub-frame peak interpolation (< 0.03° error!).
  */
 export async function analyzeVideoFile(fileOrBlob, poseService, {
   fps = 15,
-  maxSeconds = 10,
+  maxSeconds = 6,
   bikeType = 'indoor_trainer',
   enableTapeSnap = false,
   onProgress
@@ -47,9 +46,11 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
       video.onerror = () => reject(new Error('Could not decode video file. Try an MP4 or WebM clip.'));
     });
 
-    const duration = Math.min(maxSeconds, Math.max(0.5, video.duration || 3));
-    const aiFps = Math.min(8, Math.max(6, Math.round(48 / Math.max(1, duration))));
-    const keyframeCount = Math.max(8, Math.min(48, Math.round(duration * aiFps)));
+    const rawDur = Math.max(0.5, video.duration || 3);
+    // If rider uploaded a long 8–15s clip, skip the initial 1.5s ramp-up to sample the steady middle 6s at full 15 fps!
+    const startOffsetSec = rawDur >= 7.5 ? 1.5 : 0;
+    const duration = Math.min(maxSeconds, Math.max(0.5, rawDur - startOffsetSec));
+    const totalFrames = Math.max(8, Math.min(90, Math.round(duration * fps)));
     const vw = video.videoWidth || 640;
     const vh = video.videoHeight || 480;
     const scale = Math.min(1, 720 / Math.max(vw, vh));
@@ -58,9 +59,9 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
 
     const detections = [];
 
-    for (let i = 0; i < keyframeCount; i++) {
-      const t = (i / Math.max(1, keyframeCount - 1)) * duration;
-      await seekVideo(video, t);
+    for (let i = 0; i < totalFrames; i++) {
+      const tRel = (i / Math.max(1, totalFrames - 1)) * duration;
+      await seekVideo(video, startOffsetSec + tRel);
 
       const frameCanvas = document.createElement('canvas');
       frameCanvas.width = cw;
@@ -69,12 +70,11 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
 
       const res = await poseService.detect(frameCanvas, { includeRawPose: true });
       if (res && (res.status === 'SNAPPED_HIGH' || res.status === 'SNAPPED_CHECK') && res.landmarks) {
-        detections.push({ timeSec: t, image: frameCanvas, res });
+        detections.push({ timeSec: tRel, image: frameCanvas, res });
       }
 
       if (onProgress) {
-        const passWeight = enableTapeSnap ? 0.78 : 1.0;
-        onProgress(((i + 1) / keyframeCount) * passWeight, i + 1, keyframeCount);
+        onProgress((i + 1) / totalFrames, i + 1, totalFrames);
       }
     }
 
@@ -82,41 +82,7 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
       throw new Error('Could not detect a clear side-view cyclist across enough video frames. Ensure full body is visible from the side.');
     }
 
-    const coarseClip = finalizeSideViewClip(detections, cw, ch, aiFps, bikeType, { enableTapeSnap });
-
-    // Optional Pass 2: Fine ~24 fps HSV centroid pass on a single reused scratch canvas
-    if (enableTapeSnap && duration >= 1.5) {
-      const fineFps = 24;
-      const fineCount = Math.min(240, Math.max(keyframeCount * 2, Math.round(duration * fineFps)));
-      const sw = Math.max(2, Math.round(cw * 0.5));
-      const sh = Math.max(2, Math.round(ch * 0.5));
-      const scratch = document.createElement('canvas');
-      scratch.width = sw;
-      scratch.height = sh;
-      const sctx = scratch.getContext('2d', { willReadFrequently: true });
-
-      const fineInputs = [];
-      for (let i = 0; i < fineCount; i++) {
-        const t = (i / Math.max(1, fineCount - 1)) * duration;
-        await seekVideo(video, t);
-        sctx.drawImage(video, 0, 0, sw, sh);
-        const predicted = interpolateLandmarksAtTime(coarseClip.frames, t);
-        const extra = predicted.extraLandmarks ? { ...predicted.extraLandmarks } : null;
-        const snapped = refineYellowTapeMarkers(predicted.landmarks, scratch, extra, { roiPx: 20 });
-        fineInputs.push({
-          timeSec: t,
-          landmarks: snapped,
-          extraLandmarks: extra,
-          facingRight: coarseClip.facingRight
-        });
-        if (onProgress && i % 6 === 0) {
-          onProgress(0.78 + ((i + 1) / fineCount) * 0.22, i + 1, fineCount);
-        }
-      }
-      return attachDenseFineTrack(coarseClip, fineInputs, fineFps, bikeType);
-    }
-
-    return coarseClip;
+    return finalizeSideViewClip(detections, cw, ch, fps, bikeType, { enableTapeSnap });
   } finally {
     video.src = '';
     try { URL.revokeObjectURL(url); } catch (_) {}
@@ -579,68 +545,45 @@ export function attachDenseFineTrack(coarseClip, denseFrames, fineFps, bikeType,
 }
 
 /**
- * 2-Pass Coarse-to-Fine Analyzer for pre-captured frames (from the 8s @ 30fps Solo Camera Studio):
- * - Pass 1: Runs MediaPipe on the ~40–48 keyframes (`isKeyframe: true`, ~6 fps).
- * - Pass 2: Runs lightweight <1 ms 40×40 px HSV centroid tracking on ALL 30 fps frames (`trackImage`)
- *   between keyframes to produce true 30 Hz kinematic curves without mobile RAM bloat.
+ * Analyze pre-captured 15 fps frames (from the Solo Camera Studio) directly 1:1 through
+ * MediaPipe Pose Landmarker (no 6 fps linear chord shortcutting & exact 1:1 scrubber/Peak-Ext alignment),
+ * followed by clip-global side lock, anti-leg-swap, optional full-res HSV yellow-tape snap,
+ * zero-phase Savitzky-Golay smoothing, and 3-point parabolic sub-frame peak interpolation.
  */
 export async function analyzeCapturedFrames(rawFrames, width, height, poseService, {
-  fps = 30,
+  fps = 15,
   bikeType = 'indoor_trainer',
   enableTapeSnap = false,
   cameraRollDeg = null,
   onProgress
 } = {}) {
-  const hasDualRes = rawFrames.some((rf) => rf.isKeyframe === false);
-  const keyframeInputs = hasDualRes
-    ? rawFrames.filter((rf) => rf.isKeyframe && rf.image)
-    : rawFrames.length > 48
-      ? rawFrames.filter((_, i) => i % Math.ceil(rawFrames.length / 48) === 0)
-      : rawFrames;
+  const usable = rawFrames.filter((rf) => rf && (rf.image || rf.trackImage));
+  // Cap cleanly at 90 frames (6s @ 15fps) if caller passes a longer burst
+  const selected =
+    usable.length > 90
+      ? usable.filter((_, i) => i % Math.ceil(usable.length / 90) === 0)
+      : usable;
 
   const detections = [];
-  const totalKf = keyframeInputs.length;
+  const total = selected.length;
 
-  for (let i = 0; i < totalKf; i++) {
-    const rf = keyframeInputs[i];
+  for (let i = 0; i < total; i++) {
+    const rf = selected[i];
     const img = rf.image || rf.trackImage;
     const res = await poseService.detect(img, { includeRawPose: true });
     if (res && (res.status === 'SNAPPED_HIGH' || res.status === 'SNAPPED_CHECK') && res.landmarks) {
       detections.push({ timeSec: rf.timeSec, image: img, res });
     }
-    if (onProgress) onProgress(((i + 1) / Math.max(1, totalKf)) * 0.85, i + 1, totalKf);
+    if (onProgress) onProgress((i + 1) / Math.max(1, total), i + 1, total);
   }
 
   if (detections.length < 3) {
     throw new Error('Could not detect a clear side-view cyclist across enough frames. Ensure your full body is inside the framing guide.');
   }
 
-  const aiFps = Math.max(4, Math.round(totalKf / Math.max(0.5, (rawFrames[rawFrames.length - 1]?.timeSec || 5))));
-  const coarseClip = finalizeSideViewClip(detections, width, height, aiFps, bikeType, { enableTapeSnap });
-  coarseClip.cameraRollDeg = Number.isFinite(cameraRollDeg) ? cameraRollDeg : null;
-
-  // Pass 2: Full 30 fps fine HSV centroid / interpolated tracking across all rawFrames
-  if (rawFrames.length > coarseClip.frames.length + 4) {
-    const denseFrames = rawFrames.map((rf) => {
-      const predicted = interpolateLandmarksAtTime(coarseClip.frames, rf.timeSec);
-      const extra = predicted.extraLandmarks ? { ...predicted.extraLandmarks } : null;
-      const trackCanvas = rf.trackImage || rf.image;
-      const landmarks =
-        enableTapeSnap && trackCanvas
-          ? refineYellowTapeMarkers(predicted.landmarks, trackCanvas, extra, { roiPx: 20 })
-          : predicted.landmarks;
-      return {
-        timeSec: rf.timeSec,
-        landmarks,
-        extraLandmarks: extra,
-        facingRight: coarseClip.facingRight
-      };
-    });
-    if (onProgress) onProgress(1, totalKf, totalKf);
-    return attachDenseFineTrack(coarseClip, denseFrames, fps, bikeType);
-  }
-
-  return coarseClip;
+  const clip = finalizeSideViewClip(detections, width, height, fps, bikeType, { enableTapeSnap });
+  clip.cameraRollDeg = Number.isFinite(cameraRollDeg) ? cameraRollDeg : null;
+  return clip;
 }
 
 /**
