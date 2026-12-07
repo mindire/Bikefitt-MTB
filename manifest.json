@@ -1,13 +1,13 @@
 {
-  "name": "VeloFit — Photo Bike Fitter",
+  "name": "VeloFit — 30fps Video & Photo Bike Fitter",
   "short_name": "VeloFit",
-  "description": "Evidence-based on-device AI photo bike fitting for Road & Mountain bikes with Metric/Imperial adjustments, pain prevention, and Before/After fit history.",
+  "description": "Evidence-based on-device AI 30fps video & photo bike fitting for Road, MTB, and Indoor bikes with Metric/Imperial adjustments, 5 languages, pain prevention, and Before/After fit history.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#0b1120",
-  "theme_color": "#0284c7",
+  "background_color": "#0c120f",
+  "theme_color": "#165e3a",
   "categories": ["sports", "health", "fitness"],
   "icons": [
     {
