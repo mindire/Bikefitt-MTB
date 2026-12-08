@@ -12,13 +12,13 @@
  */
 
 import { BIKE_PROFILES, PAIN_BY_ID } from './kb.js?v=25';
-import { computeComparison, METRIC_KEYS } from './biomechanics.js?v=30';
+import { computeComparison, METRIC_KEYS } from './biomechanics.js?v=32';
 import { createSampleBeforeAfterPair } from './demo-generator.js';
 import { formatCm, formatDeltaMm, formatMm } from './units.js';
 import {
   renderGhostOverlayCanvas,
   renderSessionSkeletonCanvas
-} from './canvas-editor.js?v=30';
+} from './canvas-editor.js?v=32';
 import {
   getLang,
   t,
@@ -26,7 +26,7 @@ import {
   tAngleLabel,
   tAngleShort,
   tPainBadgeLabel
-} from './i18n.js?v=30';
+} from './i18n.js?v=32';
 
 function escapeHtml(str) {
   return String(str ?? '')

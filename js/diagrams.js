@@ -2,7 +2,7 @@
  * VeloFit v5.3 — Interactive Full-Body Pain Map + Dedicated Close-Up Illustrations
  */
 
-import { t, tLandmark, tPain } from './i18n.js?v=30';
+import { t, tLandmark, tPain } from './i18n.js?v=32';
 import { formatCm } from './units.js';
 
 // Calibrated (% of 16:9 image) to images/tape-instruction-side.jpg

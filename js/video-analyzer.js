@@ -14,9 +14,12 @@ import {
   REAR_VIEW_SPIN_QFACTOR_NOTE,
   getDisciplineTargets
 } from './kb.js?v=25';
-import { computeDynamicSummary } from './biomechanics.js?v=30';
-import { t } from './i18n.js?v=30';
+import { computeDynamicSummary, computePedalClockProfile } from './biomechanics.js?v=32';
+import { t } from './i18n.js?v=32';
 import { SIDE_INDICES, mapPoseToVeloFitLandmarks } from './pose-postprocessor.js?v=21';
+
+export const MAX_VIDEO_SECONDS = 15;
+export const MAX_VIDEO_FRAMES = 450;
 
 const SKELETON_SEGS = [
   ['ankle', 'knee'],
@@ -27,6 +30,55 @@ const SKELETON_SEGS = [
 ];
 
 const clamp01 = (v) => Math.max(0.02, Math.min(0.98, v));
+
+/**
+ * Estimate the true Cleat / Pedal-Spindle (5th metatarsal) position in normalized coordinates.
+ * - Dot #4 yellow tape locked -> exact 5th metatarsal / pedal spindle (`cleat_tape`)
+ * - Heel + Foot Index available -> anatomical ball-of-foot at heel + 68%*(foot - heel) (`cleat_est`)
+ * - Foot Index + Ankle available -> ankle + 62%*(foot - ankle) (`cleat_est`)
+ * - Fallback -> ankle (`ankle_fallback`)
+ */
+export function estimateCleatPoint(frame) {
+  const foot = frame?.extraLandmarks?.foot;
+  const heel = frame?.extraLandmarks?.heel;
+  const ankle = frame?.landmarks?.ankle;
+
+  if (foot?.tapeLocked && Number.isFinite(foot.x) && Number.isFinite(foot.y)) {
+    return { x: foot.x, y: foot.y, source: 'cleat_tape' };
+  }
+  if (
+    heel &&
+    foot &&
+    Number.isFinite(heel.x) &&
+    Number.isFinite(heel.y) &&
+    Number.isFinite(foot.x) &&
+    Number.isFinite(foot.y)
+  ) {
+    return {
+      x: clamp01(heel.x + 0.68 * (foot.x - heel.x)),
+      y: clamp01(heel.y + 0.68 * (foot.y - heel.y)),
+      source: 'cleat_est'
+    };
+  }
+  if (
+    foot &&
+    ankle &&
+    Number.isFinite(foot.x) &&
+    Number.isFinite(foot.y) &&
+    Number.isFinite(ankle.x) &&
+    Number.isFinite(ankle.y)
+  ) {
+    return {
+      x: clamp01(ankle.x + 0.62 * (foot.x - ankle.x)),
+      y: clamp01(ankle.y + 0.62 * (foot.y - ankle.y)),
+      source: 'cleat_est'
+    };
+  }
+  if (ankle && Number.isFinite(ankle.x) && Number.isFinite(ankle.y)) {
+    return { x: ankle.x, y: ankle.y, source: 'ankle_fallback' };
+  }
+  return null;
+}
 
 function throwIfAborted(signal) {
   if (signal?.aborted) {
@@ -171,13 +223,15 @@ export function createFrameStore(frames) {
 }
 
 /**
- * Extract up to 210 frames (7.0 s @ 30 fps) from a Video File/Blob into compact JPEG Blobs.
- * Fast path uses 2x-speed playback + requestVideoFrameCallback with a 1200ms stall watchdog;
- * automatically falls back to deterministic seekVideo() whenever needed.
+ * Extract up to 450 frames (15.0 s @ 30 fps) from a Video File/Blob into compact JPEG Blobs.
+ * - Clips <= 15s extract 100% of their duration (startOffsetSec = 0) — zero hidden trimming.
+ * - Clips > 15s trim up to 1.5s ramp-up and extract a full 15s steady window (450 frames).
+ * - Pass 1: smooth 1.25x playback + requestVideoFrameCallback + 8-slot ring buffer (avoids 2x drop-frame coalescing).
+ * - Pass 2: deterministic seekVideo() gap-fill for ANY skipped timestamp so frame count hits ~100% (no 149–168 truncation).
  */
 async function extractVideoFrames30fps(fileOrBlob, {
   fps = 30,
-  maxSeconds = 7,
+  maxSeconds = MAX_VIDEO_SECONDS,
   signal = null,
   onExtractProgress
 } = {}) {
@@ -208,10 +262,11 @@ async function extractVideoFrames30fps(fileOrBlob, {
     throwIfAborted(signal);
 
     const rawDur = Math.max(0.5, video.duration || 3);
-    // On clips >= 8.5 s, skip the initial 1.5 s ramp-up so the 7 s @ 30 fps window captures clean steady pedaling
-    const startOffsetSec = rawDur >= 8.5 ? 1.5 : 0;
-    const duration = Math.min(maxSeconds, Math.max(0.5, rawDur - startOffsetSec));
-    const maxFrames = Math.max(8, Math.min(210, Math.round(duration * fps)));
+    const safeMaxSec = Math.max(2, Math.min(MAX_VIDEO_SECONDS, Number(maxSeconds) || MAX_VIDEO_SECONDS));
+    // Never secretly chop clips <= safeMaxSec (e.g. 5s, 7s, 10s, 15s); only trim ramp-up on longer clips
+    const startOffsetSec = rawDur > safeMaxSec ? Math.min(1.5, rawDur - safeMaxSec) : 0;
+    const duration = Math.min(safeMaxSec, Math.max(0.5, rawDur - startOffsetSec));
+    const maxFrames = Math.max(8, Math.min(MAX_VIDEO_FRAMES, Math.round(duration * fps)));
 
     const vw = video.videoWidth || 640;
     const vh = video.videoHeight || 480;
@@ -221,9 +276,9 @@ async function extractVideoFrames30fps(fileOrBlob, {
 
     let rawFrames = null;
 
-    // Fast path: 2x playback with requestVideoFrameCallback + 4-slot ring buffer
+    // Pass 1: Smooth 1.25x rVFC forward pass with 8-slot ring buffer (prevents 2x compositor drops)
     if (typeof video.requestVideoFrameCallback === 'function') {
-      const RING = 4;
+      const RING = 8;
       const ring = Array.from({ length: RING }, () => {
         const c = document.createElement('canvas');
         c.width = cw;
@@ -235,11 +290,11 @@ async function extractVideoFrames30fps(fileOrBlob, {
       try {
         await seekVideo(video, startOffsetSec);
         throwIfAborted(signal);
-        video.playbackRate = 2.0;
+        video.playbackRate = 1.25;
 
         const fastFrames = [];
         const encodes = [];
-        const minGapSec = (1 / fps) * 0.72;
+        const minGapSec = (1 / fps) * 0.60;
         let lastMediaTime = -Infinity;
         let slotIdx = 0;
 
@@ -267,7 +322,7 @@ async function extractVideoFrames30fps(fileOrBlob, {
 
           const resetWatchdog = () => {
             if (stallTimer) clearTimeout(stallTimer);
-            stallTimer = setTimeout(cleanup, 1200);
+            stallTimer = setTimeout(cleanup, 1600);
           };
 
           const onEnded = () => cleanup();
@@ -287,7 +342,7 @@ async function extractVideoFrames30fps(fileOrBlob, {
               cleanup();
               return;
             }
-            if (mt + 0.004 >= startOffsetSec && mt - lastMediaTime >= minGapSec) {
+            if (mt + 0.008 >= startOffsetSec && mt - lastMediaTime >= minGapSec) {
               lastMediaTime = mt;
               const slot = slotIdx % RING;
               slotIdx += 1;
@@ -307,7 +362,7 @@ async function extractVideoFrames30fps(fileOrBlob, {
                 );
               }
               if (onExtractProgress) {
-                onExtractProgress(Math.min(1, fastFrames.length / maxFrames));
+                onExtractProgress(Math.min(0.95, fastFrames.length / maxFrames), fastFrames.length, maxFrames);
               }
             }
             if (!done) {
@@ -329,9 +384,53 @@ async function extractVideoFrames30fps(fileOrBlob, {
         throwIfAborted(signal);
         await Promise.all(encodes);
         throwIfAborted(signal);
-        const valid = fastFrames.filter((f) => f.blob);
-        if (valid.length >= Math.max(6, Math.round(maxFrames * 0.55))) {
-          rawFrames = valid;
+        const valid = fastFrames
+          .filter((f) => f.blob)
+          .sort((a, b) => a.timeSec - b.timeSec);
+
+        if (valid.length >= Math.max(6, Math.round(maxFrames * 0.45))) {
+          // Pass 2: Deterministic seekVideo gap-fill for any skipped frame timestamps!
+          const tolSec = (1 / fps) * 0.68;
+          const missingTargets = [];
+          for (let k = 0; k < maxFrames; k++) {
+            const tTarget = (k / Math.max(1, maxFrames - 1)) * duration;
+            // Binary-like or linear check for nearest captured frame
+            let hasNear = false;
+            for (let j = 0; j < valid.length; j++) {
+              if (Math.abs(valid[j].timeSec - tTarget) <= tolSec) {
+                hasNear = true;
+                break;
+              }
+              if (valid[j].timeSec > tTarget + tolSec) break;
+            }
+            if (!hasNear) missingTargets.push(tTarget);
+          }
+
+          if (missingTargets.length > 0 && missingTargets.length <= Math.round(maxFrames * 0.65)) {
+            const fillCanvas = ring[0];
+            const fillCtx = rCtx[0];
+            for (let m = 0; m < missingTargets.length; m++) {
+              throwIfAborted(signal);
+              const tRel = missingTargets[m];
+              await seekVideo(video, startOffsetSec + tRel);
+              throwIfAborted(signal);
+              fillCtx.drawImage(video, 0, 0, cw, ch);
+              const blob = await encodeCanvasBlob(fillCanvas, 0.8);
+              if (blob) {
+                valid.push({ timeSec: Math.round(tRel * 1000) / 1000, blob, image: null });
+              }
+              if (onExtractProgress) {
+                const curCnt = Math.min(maxFrames, valid.length);
+                onExtractProgress(curCnt / maxFrames, curCnt, maxFrames);
+              }
+            }
+            valid.sort((a, b) => a.timeSec - b.timeSec);
+          }
+
+          rawFrames = valid.slice(0, maxFrames);
+          if (onExtractProgress) {
+            onExtractProgress(1, rawFrames.length, rawFrames.length);
+          }
         }
       } catch (err) {
         if (err?.name === 'AbortError') throw err;
@@ -345,7 +444,7 @@ async function extractVideoFrames30fps(fileOrBlob, {
       }
     }
 
-    // Deterministic seekVideo fallback (1 reusable canvas -> JPEG Blobs)
+    // Full deterministic seekVideo fallback (1 reusable canvas -> JPEG Blobs)
     if (!rawFrames) {
       rawFrames = [];
       const scratch = document.createElement('canvas');
@@ -373,7 +472,7 @@ async function extractVideoFrames30fps(fileOrBlob, {
           }
 
           if (onExtractProgress) {
-            onExtractProgress((i + 1) / maxFrames);
+            onExtractProgress((i + 1) / maxFrames, i + 1, maxFrames);
           }
         }
       } finally {
@@ -395,13 +494,12 @@ async function extractVideoFrames30fps(fileOrBlob, {
 }
 
 /**
- * Sample frames from an uploaded Video File/Blob at 30 fps (up to 7s / 210 frames,
- * skipping the first 1.5s ramp-up on clips >= 8.5s) and run native MediaPipe VIDEO tracking
- * + zero-phase Savitzky-Golay + 3-point parabolic sub-frame peak interpolation.
+ * Sample frames from an uploaded Video File/Blob at 30 fps (free duration up to 15s / 450 frames)
+ * and run native MediaPipe VIDEO tracking + Viterbi leg lock + Cleat crank-circle physics + Savitzky-Golay.
  */
 export async function analyzeVideoFile(fileOrBlob, poseService, {
   fps = 30,
-  maxSeconds = 7,
+  maxSeconds = MAX_VIDEO_SECONDS,
   bikeType = 'indoor_trainer',
   enableTapeSnap = false,
   crankLengthMm = 172.5,
@@ -413,8 +511,10 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
     fps,
     maxSeconds,
     signal,
-    onExtractProgress: (ratio) => {
-      if (onProgress) onProgress(ratio * 0.25, Math.round(ratio * rawCountHint(maxSeconds, fps)), rawCountHint(maxSeconds, fps));
+    onExtractProgress: (ratio, cur, total) => {
+      const hintTotal = Number.isFinite(total) && total > 0 ? total : rawCountHint(maxSeconds, fps);
+      const hintCur = Number.isFinite(cur) ? cur : Math.round(ratio * hintTotal);
+      if (onProgress) onProgress(ratio * 0.25, hintCur, hintTotal);
     }
   });
 
@@ -468,7 +568,7 @@ export async function analyzeVideoFile(fileOrBlob, poseService, {
 }
 
 function rawCountHint(maxSeconds, fps) {
-  return Math.max(8, Math.min(210, Math.round(maxSeconds * fps)));
+  return Math.max(8, Math.min(MAX_VIDEO_FRAMES, Math.round(maxSeconds * fps)));
 }
 
 /**
@@ -962,20 +1062,45 @@ export function applySoftCyclingPhysics(frames, width = 640, height = 480) {
     }
   }
 
-  if (crankCircle) {
-    crankCircle = {
-      ...crankCircle,
-      cxNorm: crankCircle.cx / Math.max(1, width),
-      cyNorm: crankCircle.cy / Math.max(1, height),
-      rNormX: crankCircle.r / Math.max(1, width),
-      rNormY: crankCircle.r / Math.max(1, height),
+  // 3. Fit primary Crank Circle on true Cleat / Pedal Spindle (5th metatarsal) rather than ankle
+  //    (eliminates ankling radius distortion & centers the circle cleanly on the Bottom Bracket!)
+  const cleatSamples = frames.map((f) => estimateCleatPoint(f));
+  const nonFallbackCount = cleatSamples.filter((c) => c && c.source !== 'ankle_fallback').length;
+  let primaryCircle = null;
+  let primarySource = 'ankle_fallback';
+
+  if (nonFallbackCount >= 6) {
+    const cleatPtsPx = cleatSamples.map((c) =>
+      c && c.source !== 'ankle_fallback' ? { x: c.x * width, y: c.y * height } : null
+    );
+    const cleatFit = fitCrankCircle(cleatPtsPx);
+    if (cleatFit && cleatFit.r >= 12 && cleatFit.inlierRatio >= 0.45) {
+      primaryCircle = cleatFit;
+      const tapeCount = cleatSamples.filter((c) => c?.source === 'cleat_tape').length;
+      primarySource = tapeCount >= nonFallbackCount * 0.5 ? 'cleat_tape' : 'cleat_est';
+    }
+  }
+  if (!primaryCircle && crankCircle) {
+    primaryCircle = crankCircle;
+    primarySource = 'ankle_fallback';
+  }
+
+  let finalCircle = null;
+  if (primaryCircle) {
+    finalCircle = {
+      ...primaryCircle,
+      source: primarySource,
+      cxNorm: primaryCircle.cx / Math.max(1, width),
+      cyNorm: primaryCircle.cy / Math.max(1, height),
+      rNormX: primaryCircle.r / Math.max(1, width),
+      rNormY: primaryCircle.r / Math.max(1, height),
       width,
       height
     };
   }
 
   return {
-    crankCircle,
+    crankCircle: finalCircle,
     ankleOutliersFixed,
     kneeOutliersFixed,
     glitchesFixed: ankleOutliersFixed + kneeOutliersFixed
@@ -1248,6 +1373,8 @@ export async function finalizeSideViewClip(detections, width, height, fps, bikeT
 
   const cleanFrames = frames.map(({ _rawPose, ...rest }) => rest);
   const summary = computeDynamicSummary(cleanFrames, bikeType, width, height, lockedFacing);
+  const clockProfile = computePedalClockProfile(cleanFrames, cc, width, height, lockedFacing, null);
+  const trails = buildMotionTrails(cleanFrames);
   const store = createFrameStore(cleanFrames);
 
   return {
@@ -1259,9 +1386,25 @@ export async function finalizeSideViewClip(detections, width, height, fps, bikeT
     fps,
     summary,
     crankCircle: cc,
+    clockProfile,
+    trails,
     trackingStats,
     ...store
   };
+}
+
+function buildMotionTrails(frames) {
+  if (!Array.isArray(frames) || frames.length < 3) return null;
+  const hip = [];
+  const knee = [];
+  const cleat = [];
+  for (const f of frames) {
+    if (f?.landmarks?.hip) hip.push({ x: f.landmarks.hip.x, y: f.landmarks.hip.y });
+    if (f?.landmarks?.knee) knee.push({ x: f.landmarks.knee.x, y: f.landmarks.knee.y });
+    const cp = estimateCleatPoint(f);
+    if (cp) cleat.push({ x: cp.x, y: cp.y });
+  }
+  return { hip, knee, cleat };
 }
 
 /**
@@ -1480,7 +1623,7 @@ export function refineYellowTapeMarkers(landmarks, canvasEl, extraLandmarks = nu
 
 /**
  * Analyze pre-captured 30 fps frames (from the Solo Camera Studio) directly 1:1 through
- * native MediaPipe VIDEO mode (`detectForVideo`), supporting up to 210 frames (7 s @ 30 fps).
+ * native MediaPipe VIDEO mode (`detectForVideo`), supporting up to 450 frames (15 s @ 30 fps).
  */
 export async function analyzeCapturedFrames(rawFrames, width, height, poseService, {
   fps = 30,
@@ -1494,8 +1637,8 @@ export async function analyzeCapturedFrames(rawFrames, width, height, poseServic
   throwIfAborted(signal);
   const usable = rawFrames.filter((rf) => rf && (rf.blob || rf.image || rf.trackImage));
   const selected =
-    usable.length > 210
-      ? usable.filter((_, i) => i % Math.ceil(usable.length / 210) === 0).slice(0, 210)
+    usable.length > MAX_VIDEO_FRAMES
+      ? usable.filter((_, i) => i % Math.ceil(usable.length / MAX_VIDEO_FRAMES) === 0).slice(0, MAX_VIDEO_FRAMES)
       : usable;
 
   const detections = [];
@@ -1821,7 +1964,7 @@ export async function analyzeRearViewFrames(rawFrames, poseService, {
 
 export async function analyzeRearViewFile(fileOrBlob, poseService, {
   fps = 30,
-  maxSeconds = 7,
+  maxSeconds = MAX_VIDEO_SECONDS,
   bikeType = 'road_endurance',
   signal = null,
   onProgress
@@ -1831,8 +1974,10 @@ export async function analyzeRearViewFile(fileOrBlob, poseService, {
     fps,
     maxSeconds,
     signal,
-    onExtractProgress: (ratio) => {
-      if (onProgress) onProgress(ratio * 0.25, Math.round(ratio * rawCountHint(maxSeconds, fps)), rawCountHint(maxSeconds, fps));
+    onExtractProgress: (ratio, cur, total) => {
+      const hintTotal = Number.isFinite(total) && total > 0 ? total : rawCountHint(maxSeconds, fps);
+      const hintCur = Number.isFinite(cur) ? cur : Math.round(ratio * hintTotal);
+      if (onProgress) onProgress(ratio * 0.25, hintCur, hintTotal);
     }
   });
   return await analyzeRearViewFrames(rawFrames, poseService, {
@@ -1863,6 +2008,7 @@ function seekVideo(video, timeSec) {
 /**
  * Generate a 210-frame (7.0 s @ 30 fps, ~9.5 steady pedal revolutions @ ~81 RPM) dynamic demo
  * sharing ONE pre-rendered backdrop canvas for instant load and minimal RAM.
+ * Cleat/pedal spindle traces a true circular crank orbit around the Bottom Bracket.
  */
 export function createDynamicDemoClip(bikeType = 'indoor_trainer', backdropImg = null, crankLengthMm = 172.5) {
   const w = backdropImg ? (backdropImg.naturalWidth || backdropImg.width || 960) : 640;
@@ -1872,60 +2018,96 @@ export function createDynamicDemoClip(bikeType = 'indoor_trainer', backdropImg =
   const frames = [];
 
   // Shared single backdrop canvas (1 texture for all 210 frames)
-  const sharedCanvas = document.createElement('canvas');
-  sharedCanvas.width = w;
-  sharedCanvas.height = h;
-  const sg = sharedCanvas.getContext('2d');
-  if (backdropImg) {
-    sg.drawImage(backdropImg, 0, 0, w, h);
-    sg.fillStyle = 'rgba(12, 18, 15, 0.22)';
-    sg.fillRect(0, 0, w, h);
-  } else {
-    const bg = sg.createLinearGradient(0, 0, 0, h);
-    bg.addColorStop(0, '#0c120f');
-    bg.addColorStop(1, '#141d18');
-    sg.fillStyle = bg;
-    sg.fillRect(0, 0, w, h);
+  let sharedCanvas = null;
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    sharedCanvas = document.createElement('canvas');
+    sharedCanvas.width = w;
+    sharedCanvas.height = h;
+    const sg = sharedCanvas.getContext('2d');
+    if (sg) {
+      if (backdropImg) {
+        sg.drawImage(backdropImg, 0, 0, w, h);
+        sg.fillStyle = 'rgba(12, 18, 15, 0.22)';
+        sg.fillRect(0, 0, w, h);
+      } else {
+        const bg = sg.createLinearGradient(0, 0, 0, h);
+        bg.addColorStop(0, '#0c120f');
+        bg.addColorStop(1, '#141d18');
+        sg.fillStyle = bg;
+        sg.fillRect(0, 0, w, h);
+      }
+    }
   }
 
   // Calibrated to images/cyclist-tape-guide.jpg (16:9) when backdropImg is provided
-  const hipBase = backdropImg ? { x: 0.406, y: 0.375 } : { x: 0.34, y: 0.42 };
-  const shBase  = backdropImg ? { x: 0.556, y: 0.165 } : { x: 0.50, y: 0.23 };
-  const elBase  = backdropImg ? { x: 0.588, y: 0.335 } : { x: 0.60, y: 0.32 };
-  const wrBase  = backdropImg ? { x: 0.655, y: 0.445 } : { x: 0.68, y: 0.31 };
-  const bb      = backdropImg ? { x: 0.455, y: 0.720 } : { x: 0.46, y: 0.68 };
-  const crankRx = backdropImg ? 0.055 : 0.085;
-  const crankRy = backdropImg ? 0.115 : 0.135;
+  // Tuned as a realistic slightly-low-saddle rider (~43° peak ext, Fit Score ~75) so What-If Auto-Dial visibly dials into 90+
+  const hipBase = backdropImg ? { x: 0.406, y: 0.375 } : { x: 0.36, y: 0.38 };
+  const shBase  = backdropImg ? { x: 0.552, y: 0.145 } : { x: 0.50, y: 0.16 };
+  const elBase  = backdropImg ? { x: 0.594, y: 0.312 } : { x: 0.56, y: 0.31 };
+  const wrBase  = backdropImg ? { x: 0.664, y: 0.428 } : { x: 0.64, y: 0.42 };
+  const bbPx    = backdropImg ? { x: 0.482 * w, y: 0.742 * h } : { x: 0.46 * w, y: 0.74 * h };
+  const crankRPx = Math.round(h * (backdropImg ? 0.106 : 0.112));
+  const footLenPx = crankRPx * 0.64;
+  const lThighPx = Math.round(h * (backdropImg ? 0.238 : 0.232));
+  const lShinPx  = Math.round(h * (backdropImg ? 0.234 : 0.228));
 
   for (let i = 0; i < totalFrames; i++) {
-    const phase = (i / (totalFrames - 1)) * Math.PI * 19; // 9.5 full steady revolutions over 7.0s (~81 RPM)
-    const hipY = hipBase.y + Math.sin(phase) * 0.008;
+    const phase = (i / (totalFrames - 1)) * Math.PI * 19.3; // ~9.65 steady revolutions over 7.0s (~83 RPM, non-phase-locked to 30fps)
+    const hipY = hipBase.y + Math.sin(phase) * 0.0022;
     const hip = { x: hipBase.x, y: hipY, label: 'Hip', source: 'ai', confidence: 0.96 };
-    const shoulder = { x: shBase.x, y: shBase.y + Math.sin(phase) * 0.003, label: 'Shoulder', source: 'ai', confidence: 0.95 };
-    const elbow = { x: elBase.x, y: elBase.y + Math.sin(phase) * 0.002, label: 'Elbow', source: 'ai', confidence: 0.94 };
+    const shoulder = { x: shBase.x, y: shBase.y + Math.sin(phase) * 0.001, label: 'Shoulder', source: 'ai', confidence: 0.95 };
+    const elbow = { x: elBase.x, y: elBase.y + Math.sin(phase) * 0.0008, label: 'Elbow', source: 'ai', confidence: 0.94 };
     const wrist = { x: wrBase.x, y: wrBase.y, label: 'Wrist', source: 'ai', confidence: 0.97 };
 
-    const ankleX = bb.x + Math.cos(phase) * crankRx;
-    const ankleY = bb.y + Math.sin(phase) * crankRy;
-    const ankle = { x: ankleX, y: ankleY, label: 'Ankle', source: 'ai', confidence: 0.95 };
+    // True Cleat / Pedal Spindle traces an exact circle around Bottom Bracket!
+    const cleatPxX = bbPx.x + Math.cos(phase) * crankRPx;
+    const cleatPxY = bbPx.y + Math.sin(phase) * crankRPx;
 
-    // Synthetic 5th-metatarsal foot dot (~10–14° natural toe-down ankling)
-    const footPitchRad = ((11 + Math.sin(phase) * 4.5) * Math.PI) / 180;
+    // Realistic shoe pitch (~10° ± 3° natural ankling pivoting around cleat so ankle range stays ~14–16°)
+    const footPitchRad = ((10 + Math.sin(phase) * 3.0) * Math.PI) / 180;
+    const anklePxX = cleatPxX - Math.cos(footPitchRad) * footLenPx;
+    const anklePxY = cleatPxY - Math.sin(footPitchRad) * footLenPx - crankRPx * 0.1;
+    const heelPxX = cleatPxX - Math.cos(footPitchRad) * (footLenPx * 1.18);
+    const heelPxY = cleatPxY - Math.sin(footPitchRad) * (footLenPx * 1.18);
+    const toePxX = cleatPxX + Math.cos(footPitchRad) * (footLenPx * 0.55);
+    const toePxY = cleatPxY + Math.sin(footPitchRad) * (footLenPx * 0.55);
+
+    const ankle = {
+      x: clamp01(anklePxX / w),
+      y: clamp01(anklePxY / h),
+      label: 'Ankle',
+      source: 'ai',
+      confidence: 0.95
+    };
+    const heel = {
+      x: clamp01(heelPxX / w),
+      y: clamp01(heelPxY / h),
+      visibility: 0.94
+    };
     const foot = {
-      x: clamp01(ankleX + 0.068 * Math.cos(footPitchRad)),
-      y: clamp01(ankleY + 0.068 * Math.sin(footPitchRad)),
+      x: clamp01(toePxX / w),
+      y: clamp01(toePxY / h),
       visibility: 0.95
     };
 
-    const midX = (hip.x + ankle.x) * 0.5;
-    const midY = (hip.y + ankle.y) * 0.5;
-    const dx = ankle.x - hip.x;
-    const dy = ankle.y - hip.y;
-    const dist = Math.hypot(dx, dy);
-    const bend = Math.max(0.04, 0.17 - dist * 0.28);
+    // Exact 2-bone IK knee forward (+x) for rock-solid demo repeatability (SD < 1°)
+    const hx = hip.x * w;
+    const hy = hip.y * h;
+    const ax = ankle.x * w;
+    const ay = ankle.y * h;
+    const dx = ax - hx;
+    const dy = ay - hy;
+    const d = Math.max(20, Math.min(lThighPx + lShinPx - 3, Math.hypot(dx, dy)));
+    const aProj = (lThighPx * lThighPx - lShinPx * lShinPx + d * d) / (2 * d);
+    const hProj = Math.sqrt(Math.max(1, lThighPx * lThighPx - aProj * aProj));
+    const ux = dx / d;
+    const uy = dy / d;
+    const kneePxX = hx + ux * aProj + uy * hProj;
+    const kneePxY = hy + uy * aProj - ux * hProj;
+
     const knee = {
-      x: midX + bend * 0.92,
-      y: midY - bend * 0.32,
+      x: clamp01(kneePxX / w),
+      y: clamp01(kneePxY / h),
       label: 'Knee',
       source: 'ai',
       confidence: 0.97
@@ -1935,18 +2117,21 @@ export function createDynamicDemoClip(bikeType = 'indoor_trainer', backdropImg =
       timeSec: Math.round((i / fps) * 1000) / 1000,
       image: sharedCanvas,
       landmarks: { wrist, elbow, shoulder, hip, knee, ankle },
-      extraLandmarks: { foot },
+      extraLandmarks: { heel, foot },
       facingRight: true
     });
   }
 
   const summary = computeDynamicSummary(frames, bikeType, w, h, true);
-  const demoCircleRaw = fitCrankCircle(
-    frames.map((f) => ({ x: f.landmarks.ankle.x * w, y: f.landmarks.ankle.y * h }))
-  );
+  const demoCleatPts = frames.map((f) => {
+    const cp = estimateCleatPoint(f);
+    return cp ? { x: cp.x * w, y: cp.y * h } : null;
+  });
+  const demoCircleRaw = fitCrankCircle(demoCleatPts);
   const crankCircle = demoCircleRaw
     ? {
         ...demoCircleRaw,
+        source: 'cleat_est',
         cxNorm: demoCircleRaw.cx / Math.max(1, w),
         cyNorm: demoCircleRaw.cy / Math.max(1, h),
         rNormX: demoCircleRaw.r / Math.max(1, w),
@@ -1961,6 +2146,8 @@ export function createDynamicDemoClip(bikeType = 'indoor_trainer', backdropImg =
   const autoScaleMmPerPx = crankCircle && crankCircle.r >= 15 && crankCircle.inlierRatio >= 0.55
     ? Math.round((crankLen / crankCircle.r) * 1000) / 1000
     : null;
+  const clockProfile = computePedalClockProfile(frames, crankCircle, w, h, true, null);
+  const trails = buildMotionTrails(frames);
   const trackingStats = {
     viterbiSwapsFixed: 0,
     kneeSwapsFixed: 0,
@@ -1982,6 +2169,8 @@ export function createDynamicDemoClip(bikeType = 'indoor_trainer', backdropImg =
     fps,
     summary,
     crankCircle,
+    clockProfile,
+    trails,
     trackingStats,
     ...store
   };
@@ -2354,3 +2543,172 @@ export function drawSanityWaveform(canvas, summary, bikeType = null) {
     ctx.fillText(narrowWf ? t('graphFootDegShort') : t('graphFootDeg'), padL + (narrowWf ? 76 : 102), h - 5);
   }
 }
+
+/**
+ * Draw a 360° Pedal-Stroke Polar Clock diagram showing exact crank angles where
+ * Peak Extension (BDC) and Min Closed Hip (TDC) occur, plus Knee Extension & Foot Pitch profile.
+ */
+export function drawPedalClockChart(canvas, clockProfile, currentClockDeg = null, bikeType = 'indoor_trainer') {
+  if (!canvas || !clockProfile || !Array.isArray(clockProfile.sectors)) return;
+  const ctx = canvas.getContext('2d');
+  const w = Math.max(240, canvas.clientWidth || 320);
+  const h = 176;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  canvas.style.height = `${h}px`;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  // Dark Forest Carbon backdrop
+  ctx.fillStyle = '#0c120f';
+  ctx.fillRect(0, 0, w, h);
+
+  const cx = Math.min(w * 0.25, 84);
+  const cy = h * 0.52;
+  const outerR = Math.min(cx - 20, h * 0.35, 56);
+  const innerR = outerR * 0.34;
+  const degToRad = (deg) => ((deg - 90) * Math.PI) / 180; // 0° = 12 o'clock top
+
+  // Target knee extension ring band (normalized: 120° flex = innerR, 20° flex = outerR)
+  const kneeToR = (deg) => {
+    const clamped = Math.max(20, Math.min(125, deg));
+    const norm = (125 - clamped) / 105; // straighter leg -> larger radius
+    return innerR + norm * (outerR - innerR);
+  };
+
+  const dynTg = getDisciplineTargets(bikeType, true);
+  const tgRMin = kneeToR(dynTg.kneeFlex.max);
+  const tgRMax = kneeToR(dynTg.kneeFlex.min);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, tgRMax, 0, Math.PI * 2);
+  ctx.arc(cx, cy, tgRMin, 0, Math.PI * 2, true);
+  ctx.fillStyle = 'rgba(47, 179, 115, 0.14)';
+  ctx.fill();
+  ctx.restore();
+
+  // Concentric reference rings + 12/3/6/9 crosshairs
+  ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+  ctx.lineWidth = 1;
+  for (const frac of [0.34, 0.67, 1.0]) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, outerR * frac, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - outerR - 4);
+  ctx.lineTo(cx, cy + outerR + 4);
+  ctx.moveTo(cx - outerR - 4, cy);
+  ctx.lineTo(cx + outerR + 4, cy);
+  ctx.stroke();
+
+  // Clock labels (12, 3, 6, 9)
+  ctx.fillStyle = '#98a89f';
+  ctx.font = '600 9px ui-monospace, monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('12h', cx, cy - outerR - 6);
+  ctx.fillText('6h', cx, cy + outerR + 12);
+  ctx.textAlign = 'left';
+  ctx.fillText('3h', cx + outerR + 6, cy + 3);
+  ctx.textAlign = 'right';
+  ctx.fillText('9h', cx - outerR - 6, cy + 3);
+  ctx.textAlign = 'left';
+
+  // Plot closed polar polygon of Knee Extension around the 360° crank circle
+  const validSectors = clockProfile.sectors.filter((s) => Number.isFinite(s.kneeFlex));
+  if (validSectors.length >= 4) {
+    ctx.beginPath();
+    validSectors.forEach((s, idx) => {
+      const r = kneeToR(s.kneeFlex);
+      const a = degToRad(s.angleDeg);
+      const px = cx + Math.cos(a) * r;
+      const py = cy + Math.sin(a) * r;
+      if (idx === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(74, 222, 128, 0.16)';
+    ctx.fill();
+    ctx.strokeStyle = '#4ade80';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  // Highlight Peak Extension clock angle (green dot) & Min Closed Hip angle (amber dot)
+  const drawClockMarker = (deg, color) => {
+    if (!Number.isFinite(deg)) return;
+    const a = degToRad(deg);
+    const px = cx + Math.cos(a) * outerR;
+    const py = cy + Math.sin(a) * outerR;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(px, py);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(px, py, 4, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.strokeStyle = '#0c120f';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+  };
+
+  drawClockMarker(clockProfile.peakExtClockDeg, '#4ade80');
+  drawClockMarker(clockProfile.minHipClockDeg, '#f59e0b');
+
+  // Optional live crank angle hand
+  if (Number.isFinite(currentClockDeg)) {
+    const a = degToRad(currentClockDeg);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(a) * (outerR - 3), cy + Math.sin(a) * (outerR - 3));
+    ctx.stroke();
+  }
+
+  // Right-side telemetry panel (clean readable summary with strict maxWidth clamping)
+  const rx = Math.max(cx + outerR + 24, w * 0.45);
+  const maxW = Math.max(70, w - rx - 10);
+  ctx.fillStyle = '#e5ece8';
+  ctx.font = 'bold 11px system-ui, -apple-system, sans-serif';
+  ctx.fillText(t('polarTitle'), rx, 26, maxW);
+
+  ctx.fillStyle = '#98a89f';
+  ctx.font = '600 9.5px ui-monospace, monospace';
+  const srcKey =
+    clockProfile.orbitSource === 'cleat_tape'
+      ? 'polarSrcTape'
+      : clockProfile.orbitSource === 'cleat_est'
+        ? 'polarSrcCleat'
+        : 'polarSrcAnkle';
+  ctx.fillText(t(srcKey), rx, 42, maxW);
+
+  // Peak Ext readout
+  ctx.fillStyle = '#4ade80';
+  ctx.font = 'bold 10.5px ui-monospace, monospace';
+  ctx.fillText(`● ${t('polarPeakExt', { deg: Math.round(clockProfile.peakExtClockDeg), clock: clockProfile.peakExtClockLabel })}`, rx, 72, maxW);
+  ctx.fillStyle = '#98a89f';
+  ctx.font = '500 9.5px system-ui, -apple-system, sans-serif';
+  ctx.fillText(t('polarPeakExtHint'), rx + 8, 86, maxW - 8);
+
+  // Min Hip readout
+  ctx.fillStyle = '#f59e0b';
+  ctx.font = 'bold 10.5px ui-monospace, monospace';
+  ctx.fillText(`● ${t('polarMinHip', { deg: Math.round(clockProfile.minHipClockDeg), clock: clockProfile.minHipClockLabel })}`, rx, 114, maxW);
+  ctx.fillStyle = '#98a89f';
+  ctx.font = '500 9.5px system-ui, -apple-system, sans-serif';
+  ctx.fillText(t('polarMinHipHint'), rx + 8, 128, maxW - 8);
+
+  // Coverage footer
+  const covPct = Math.round((clockProfile.coveredSectors / 24) * 100);
+  ctx.fillStyle = '#6f8578';
+  ctx.font = '600 9.5px ui-monospace, monospace';
+  ctx.fillText(t('polarCoverage', { pct: covPct }), rx, 156, maxW);
+}
+

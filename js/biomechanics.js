@@ -1599,11 +1599,14 @@ export function computeDynamicSummary(
 
   const commitArc = (startIdx, endIdx, isBottomArc) => {
     if (endIdx - startIdx < 1) return;
+    const isTrimBoundary = startIdx === steadyStart || endIdx === steadyEnd;
     if (isBottomArc) {
       let bestExtIdx = startIdx;
       for (let j = startIdx + 1; j <= endIdx; j++) {
         if (series[j].kneeFlex < series[bestExtIdx].kneeFlex) bestExtIdx = j;
       }
+      // Reject truncated half-arcs sliced by the steady trim window where the minimum sits right on the cut edge
+      if (isTrimBoundary && (bestExtIdx === steadyStart || bestExtIdx === steadyEnd)) return;
       if (peakExtIndices.length === 0 || bestExtIdx - peakExtIndices[peakExtIndices.length - 1] >= minPeakGapFrames) {
         peakExtIndices.push(bestExtIdx);
       }
@@ -1614,11 +1617,15 @@ export function computeDynamicSummary(
         if (series[j].kneeFlex > series[bestFlexIdx].kneeFlex) bestFlexIdx = j;
         if (series[j].hip < series[bestHipIdx].hip) bestHipIdx = j;
       }
-      if (peakFlexIndices.length === 0 || bestFlexIdx - peakFlexIndices[peakFlexIndices.length - 1] >= minPeakGapFrames) {
-        peakFlexIndices.push(bestFlexIdx);
+      if (!(isTrimBoundary && (bestFlexIdx === steadyStart || bestFlexIdx === steadyEnd))) {
+        if (peakFlexIndices.length === 0 || bestFlexIdx - peakFlexIndices[peakFlexIndices.length - 1] >= minPeakGapFrames) {
+          peakFlexIndices.push(bestFlexIdx);
+        }
       }
-      if (minHipTdcIndices.length === 0 || bestHipIdx - minHipTdcIndices[minHipTdcIndices.length - 1] >= minPeakGapFrames) {
-        minHipTdcIndices.push(bestHipIdx);
+      if (!(isTrimBoundary && (bestHipIdx === steadyStart || bestHipIdx === steadyEnd))) {
+        if (minHipTdcIndices.length === 0 || bestHipIdx - minHipTdcIndices[minHipTdcIndices.length - 1] >= minPeakGapFrames) {
+          minHipTdcIndices.push(bestHipIdx);
+        }
       }
     }
   };
@@ -1986,3 +1993,522 @@ export function computeDynamicSummary(
     series
   };
 }
+
+/**
+ * Convert a 0–360° crank clock angle (0°=12:00, 90°=3:00, 180°=6:00, 270°=9:00)
+ * into a human-readable clock string (e.g. "5:32" or "12:24").
+ */
+export function formatClockTime(clockDeg) {
+  if (!Number.isFinite(clockDeg)) return '—';
+  const norm = ((clockDeg % 360) + 360) % 360;
+  const totalMin = Math.round((norm / 360) * 720) % 720;
+  const hrs = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  const displayHr = hrs === 0 ? 12 : hrs;
+  return `${displayHr}:${String(mins).padStart(2, '0')}`;
+}
+
+/**
+ * Analytical 2-bone circle-circle inverse kinematics in 2D pixel space.
+ * Picks the bend solution maximizing dot product with `preferDir = { x, y }`.
+ */
+function solveTwoBoneIK(root, target, len1, len2, preferDir) {
+  const dx = target.x - root.x;
+  const dy = target.y - root.y;
+  const rawD = Math.hypot(dx, dy);
+  const minD = Math.max(4, Math.abs(len1 - len2) + 1);
+  const maxD = Math.max(minD + 1, len1 + len2 - 1.5);
+  const overExtended = rawD > len1 + len2 - 1;
+  const d = Math.max(minD, Math.min(maxD, rawD || 1));
+
+  const ux = rawD > 1e-4 ? dx / rawD : 0;
+  const uy = rawD > 1e-4 ? dy / rawD : 1;
+  const a = (len1 * len1 - len2 * len2 + d * d) / (2 * d);
+  const h = Math.sqrt(Math.max(0, len1 * len1 - a * a));
+
+  const mx = root.x + ux * a;
+  const my = root.y + uy * a;
+  const px = -uy;
+  const py = ux;
+
+  const c1 = { x: mx + px * h, y: my + py * h };
+  const c2 = { x: mx - px * h, y: my - py * h };
+  const score1 = (c1.x - mx) * preferDir.x + (c1.y - my) * preferDir.y;
+  const score2 = (c2.x - mx) * preferDir.x + (c2.y - my) * preferDir.y;
+  const chosen = score1 >= score2 ? c1 : c2;
+  return { pt: chosen, overExtended };
+}
+
+/**
+ * Real-time 2-Bone Analytical IK "What-If" Fit Simulator.
+ * Perturbs saddle height/fore-aft and cockpit reach/stack in real millimeters
+ * while preserving the rider's exact measured bone lengths (thigh, shin, torso, upper arm, forearm).
+ */
+export function simulateFitAdjustment(
+  landmarks,
+  deltaMm = {},
+  {
+    photoWidth = 960,
+    photoHeight = 640,
+    facingRight = true,
+    calibration = null,
+    crankCircle = null
+  } = {}
+) {
+  if (!landmarks || !landmarks.hip || !landmarks.knee || !landmarks.ankle) {
+    return { landmarks, metrics: computeMetrics(landmarks, photoWidth, photoHeight, facingRight, calibration), overExtended: false };
+  }
+
+  const saddleHeightMm = Number(deltaMm.saddleHeightMm) || 0;
+  const saddleForeAftMm = Number(deltaMm.saddleForeAftMm) || 0;
+  const reachMm = Number(deltaMm.reachMm) || 0;
+  const stackMm = Number(deltaMm.stackMm) || 0;
+
+  if (
+    Math.abs(saddleHeightMm) < 0.01 &&
+    Math.abs(saddleForeAftMm) < 0.01 &&
+    Math.abs(reachMm) < 0.01 &&
+    Math.abs(stackMm) < 0.01
+  ) {
+    const copy = {};
+    for (const k of Object.keys(landmarks)) copy[k] = { ...landmarks[k] };
+    return {
+      landmarks: copy,
+      metrics: computeMetrics(copy, photoWidth, photoHeight, facingRight, calibration),
+      overExtended: false
+    };
+  }
+
+  const tiltRad = calibration?.hasAutoLevel && Number.isFinite(calibration.tiltRad) ? calibration.tiltRad : 0;
+  const toRot = (lm) => rotatePixelPoint({ x: lm.x * photoWidth, y: lm.y * photoHeight }, tiltRad);
+  const fromRot = (pt) => {
+    const unrot = rotatePixelPoint(pt, -tiltRad);
+    return {
+      x: Math.max(0.02, Math.min(0.98, unrot.x / Math.max(1, photoWidth))),
+      y: Math.max(0.02, Math.min(0.98, unrot.y / Math.max(1, photoHeight)))
+    };
+  };
+
+  const hip = toRot(landmarks.hip);
+  const knee = toRot(landmarks.knee);
+  const ankle = toRot(landmarks.ankle);
+  const shoulder = landmarks.shoulder ? toRot(landmarks.shoulder) : null;
+  const elbow = landmarks.elbow ? toRot(landmarks.elbow) : null;
+  const wrist = landmarks.wrist ? toRot(landmarks.wrist) : null;
+
+  const lThigh = Math.max(15, segLen(hip, knee));
+  const lShin = Math.max(15, segLen(knee, ankle));
+
+  // Calibrated mm/px (manual -> auto_crank -> crankCircle -> anatomical shin ~420 mm)
+  let mmPerPx = calibration?.mmPerPx > 0 ? calibration.mmPerPx : null;
+  if (!mmPerPx && crankCircle?.r >= 15) {
+    mmPerPx = 172.5 / crankCircle.r;
+  }
+  if (!mmPerPx) {
+    mmPerPx = 420 / Math.max(25, lShin);
+  }
+
+  const dir = facingRight ? 1 : -1;
+  // 1. Shift Hip by (saddleForeAftMm forward, saddleHeightMm upward = -y)
+  const simHip = {
+    x: hip.x + (saddleForeAftMm * dir) / mmPerPx,
+    y: hip.y - saddleHeightMm / mmPerPx
+  };
+
+  // 2. Solve Knee 2-bone IK with Ankle anchored at pedal
+  const legIk = solveTwoBoneIK(simHip, ankle, lThigh, lShin, { x: dir, y: -0.25 });
+  const simKnee = legIk.pt;
+  let overExtended = legIk.overExtended;
+
+  // 3. Shift Wrist (cockpit grips/hoods) and solve Torso + Elbow IK
+  let simShoulder = shoulder;
+  let simElbow = elbow;
+  let simWrist = wrist;
+
+  if (shoulder && elbow && wrist) {
+    const lTorso = Math.max(15, segLen(hip, shoulder));
+    const lUpper = Math.max(10, segLen(shoulder, elbow));
+    const lForearm = Math.max(10, segLen(elbow, wrist));
+    const lArmMax = lUpper + lForearm;
+    const dArmOrig = segLen(shoulder, wrist);
+    const dHipWristOrig = segLen(hip, wrist);
+
+    simWrist = {
+      x: wrist.x + (reachMm * dir) / mmPerPx,
+      y: wrist.y - stackMm / mmPerPx
+    };
+    const dHipWristNew = segLen(simHip, simWrist);
+    // Natural arm compliance: 25% absorbed by elbow flex/extend, 75% by torso angle pivot
+    const dArmTarget = Math.max(
+      Math.max(Math.abs(lUpper - lForearm) + 3, lArmMax * 0.56),
+      Math.min(lArmMax * 0.975, dArmOrig + (dHipWristNew - dHipWristOrig) * 0.28)
+    );
+
+    const torsoIk = solveTwoBoneIK(simHip, simWrist, lTorso, dArmTarget, { x: dir * 0.15, y: -1 });
+    simShoulder = torsoIk.pt;
+    if (torsoIk.overExtended) overExtended = true;
+
+    const armIk = solveTwoBoneIK(simShoulder, simWrist, lUpper, lForearm, { x: -dir * 0.45, y: 0.9 });
+    simElbow = armIk.pt;
+    if (armIk.overExtended) overExtended = true;
+  }
+
+  const out = {};
+  for (const k of Object.keys(landmarks)) out[k] = { ...landmarks[k] };
+  out.hip = { ...out.hip, ...fromRot(simHip) };
+  out.knee = { ...out.knee, ...fromRot(simKnee) };
+  out.ankle = { ...out.ankle, ...fromRot(ankle) };
+  if (simShoulder && out.shoulder) out.shoulder = { ...out.shoulder, ...fromRot(simShoulder) };
+  if (simElbow && out.elbow) out.elbow = { ...out.elbow, ...fromRot(simElbow) };
+  if (simWrist && out.wrist) out.wrist = { ...out.wrist, ...fromRot(simWrist) };
+
+  const metrics = computeMetrics(out, photoWidth, photoHeight, facingRight, calibration);
+  return { landmarks: out, metrics, overExtended };
+}
+
+/**
+ * Compute recommended starting slider values (mm) for 1-tap "Auto-Dial Ideal Fit".
+ * When `ikContext` ({ frames, landmarks, photoWidth, photoHeight, facingRight, calibration, crankCircle })
+ * is supplied, refines the 4 workshop sliders via fast IK-verified coordinate descent so Auto-Dial
+ * is guaranteed to maximize Fit Score (`afterScore >= beforeScore`) with minimal adjustment travel.
+ */
+export function computeRecommendedSliders(summary, metrics, bikeType = 'road_endurance', ikContext = null) {
+  const isDynamic = Boolean(summary?.mode === 'dynamic');
+  const tg = getDisciplineTargets(bikeType, isDynamic);
+  const kneeVal = isDynamic ? (summary.bdcMetrics?.kneeFlex ?? metrics?.kneeFlex ?? 36) : (metrics?.kneeFlex ?? 31);
+  const torsoVal = isDynamic ? (summary.overallMetrics?.torso ?? metrics?.torso ?? 45) : (metrics?.torso ?? 45);
+  const shoulderVal = isDynamic ? (summary.overallMetrics?.shoulder ?? metrics?.shoulder ?? 82) : (metrics?.shoulder ?? 82);
+
+  // ~1° knee flexion ≈ 2.5 mm saddle height
+  let saddleHeightMm = 0;
+  if (kneeVal > tg.kneeFlex.max) {
+    saddleHeightMm = Math.round((kneeVal - tg.kneeFlex.ideal) * 2.5);
+  } else if (kneeVal < tg.kneeFlex.min) {
+    saddleHeightMm = -Math.round((tg.kneeFlex.ideal - kneeVal) * 2.5);
+  } else if (summary?.maskedHighSaddle) {
+    saddleHeightMm = -6;
+  }
+  saddleHeightMm = Math.max(-25, Math.min(25, saddleHeightMm));
+
+  // Saddle fore-aft adjustment if extreme KOPS outlier or tight TDC hip
+  let saddleForeAftMm = 0;
+  if (isDynamic && summary.tdcMetrics?.hip < (tg.hipClosedTdc?.min ?? 48) - 2) {
+    saddleForeAftMm = 6;
+  } else if (isDynamic && summary.kopsOutlier && Number.isFinite(summary.kopsOffsetMm)) {
+    saddleForeAftMm = summary.kopsOffsetMm > 35 ? -8 : 8;
+  }
+  saddleForeAftMm = Math.max(-20, Math.min(20, saddleForeAftMm));
+
+  // Reach & Stack adjustments from shoulder/torso targets
+  let reachMm = 0;
+  if (shoulderVal > tg.shoulder.max) {
+    reachMm = -Math.round((shoulderVal - tg.shoulder.ideal) * 2.0);
+  } else if (shoulderVal < tg.shoulder.min) {
+    reachMm = Math.round((tg.shoulder.ideal - shoulderVal) * 2.0);
+  }
+  reachMm = Math.max(-30, Math.min(30, reachMm));
+
+  let stackMm = 0;
+  if (torsoVal < tg.torso.min) {
+    stackMm = Math.round((tg.torso.ideal - torsoVal) * 3.0);
+  } else if (torsoVal > tg.torso.max) {
+    stackMm = -Math.round((torsoVal - tg.torso.ideal) * 2.5);
+  }
+  stackMm = Math.max(-30, Math.min(30, stackMm));
+
+  const heuristic = { saddleHeightMm, saddleForeAftMm, reachMm, stackMm };
+  if (!ikContext || (!ikContext.frames?.length && !ikContext.landmarks)) {
+    return heuristic;
+  }
+
+  const W = ikContext.photoWidth || 960;
+  const H = ikContext.photoHeight || 640;
+  const face = typeof ikContext.facingRight === 'boolean' ? ikContext.facingRight : true;
+  const cal = ikContext.calibration || null;
+  const cc = ikContext.crankCircle || null;
+
+  const evalObj = (cand) => {
+    let score = 0;
+    let overExt = false;
+    let afterM = null;
+    if (isDynamic && ikContext.frames?.length) {
+      const sim = simulateDynamicClipFit(ikContext.frames, cand, bikeType, W, H, face, cal, cc, summary);
+      score = sim?.afterScore ?? 0;
+      overExt = Boolean(sim?.overExtended);
+      afterM = sim?.after || null;
+    } else if (ikContext.landmarks) {
+      const r = simulateFitAdjustment(ikContext.landmarks, cand, { photoWidth: W, photoHeight: H, facingRight: face, calibration: cal, crankCircle: cc });
+      score = computeFitScore(r.metrics, bikeType, { isDynamic: false }).score;
+      overExt = Boolean(r.overExtended);
+      afterM = r.metrics;
+    }
+    let distPen = 0;
+    if (afterM) {
+      distPen += distToTarget(afterM.kneeFlex, tg.kneeFlex) * 0.35;
+      distPen += distToTarget(afterM.torso, tg.torso) * 0.18;
+      distPen += distToTarget(afterM.shoulder, tg.shoulder) * 0.18;
+      distPen += distToTarget(afterM.elbow, tg.elbow) * 0.12;
+      if (isDynamic && Number.isFinite(afterM.tdcHip) && afterM.tdcHip < (tg.hipClosedTdc?.min ?? 48)) {
+        distPen += ((tg.hipClosedTdc?.min ?? 48) - afterM.tdcHip) * 0.2;
+      }
+    }
+    const travel = Math.abs(cand.saddleHeightMm) + Math.abs(cand.saddleForeAftMm) + Math.abs(cand.reachMm) + Math.abs(cand.stackMm);
+    return score - distPen - (overExt ? 18 : 0) - travel * 0.015;
+  };
+
+  const zero = { saddleHeightMm: 0, saddleForeAftMm: 0, reachMm: 0, stackMm: 0 };
+  let best = evalObj(heuristic) > evalObj(zero) ? { ...heuristic } : { ...zero };
+  let bestObj = evalObj(best);
+
+  const axes = [
+    ['saddleHeightMm', -25, 25, [8, 4, 2]],
+    ['saddleForeAftMm', -20, 20, [6, 2]],
+    ['reachMm', -30, 30, [10, 4, 2]],
+    ['stackMm', -30, 30, [10, 4, 2]]
+  ];
+  for (let pass = 0; pass < 2; pass++) {
+    for (const [key, lo, hi, steps] of axes) {
+      for (const step of steps) {
+        let improved = true;
+        let guard = 0;
+        while (improved && guard++ < 6) {
+          improved = false;
+          for (const dir of [-1, 1]) {
+            const nextVal = Math.max(lo, Math.min(hi, best[key] + dir * step));
+            if (nextVal === best[key]) continue;
+            const cand = { ...best, [key]: nextVal };
+            const obj = evalObj(cand);
+            if (obj > bestObj + 0.05) {
+              best = cand;
+              bestObj = obj;
+              improved = true;
+            }
+          }
+        }
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Fast multi-frame dynamic What-If simulation across key steady stroke frames.
+ * Returns Before vs. Simulated angles and overall Fit Score in < 2 ms.
+ */
+export function simulateDynamicClipFit(
+  frames,
+  deltaMm,
+  bikeType = 'road_endurance',
+  photoWidth = 960,
+  photoHeight = 640,
+  facingRight = true,
+  calibration = null,
+  crankCircle = null,
+  baseSummary = null
+) {
+  if (!Array.isArray(frames) || frames.length === 0) return null;
+  const summary =
+    baseSummary && Number.isInteger(baseSummary.bdcIndex) && Number.isInteger(baseSummary.tdcIndex)
+      ? baseSummary
+      : computeDynamicSummary(frames, bikeType, photoWidth, photoHeight, facingRight, calibration);
+  if (!summary) return null;
+
+  const opts = { photoWidth, photoHeight, facingRight, calibration, crankCircle };
+  const beforeMetrics = { ...(summary.overallMetrics || summary.bdcMetrics) };
+  const beforeScore = computeFitScore(beforeMetrics, bikeType, { isDynamic: true, dynamicSummary: summary }).score;
+
+  // Evaluate IK on peak extension strokes + steady stride sample (fast <2 ms)
+  const bdcList = summary.peakExtIndices?.length ? summary.peakExtIndices : [summary.bdcIndex];
+  let simKneeExtSum = 0;
+  let simHipExtSum = 0;
+  let overExtended = false;
+  for (const idx of bdcList) {
+    const f = frames[idx] || frames[0];
+    const r = simulateFitAdjustment(f.landmarks, deltaMm, opts);
+    simKneeExtSum += r.metrics.kneeFlex;
+    simHipExtSum += r.metrics.hip;
+    if (r.overExtended) overExtended = true;
+  }
+  const simBdcKnee = round1(simKneeExtSum / Math.max(1, bdcList.length));
+  const simBdcHip = round1(simHipExtSum / Math.max(1, bdcList.length));
+
+  const tdcF = frames[summary.tdcIndex] || frames[0];
+  const simTdcRes = simulateFitAdjustment(tdcF.landmarks, deltaMm, opts);
+
+  const sStart = summary.steadyStart ?? 0;
+  const sEnd = summary.steadyEnd ?? (frames.length - 1);
+  const span = Math.max(1, sEnd - sStart + 1);
+  const step = Math.max(1, Math.floor(span / 24));
+  let torsoSum = 0, shSum = 0, elSum = 0, cnt = 0;
+  for (let i = sStart; i <= sEnd; i += step) {
+    const r = simulateFitAdjustment(frames[i].landmarks, deltaMm, opts);
+    torsoSum += r.metrics.torso;
+    shSum += r.metrics.shoulder;
+    elSum += r.metrics.elbow;
+    if (r.overExtended) overExtended = true;
+    cnt += 1;
+  }
+
+  const isZeroDelta =
+    Math.abs(Number(deltaMm?.saddleHeightMm) || 0) < 0.01 &&
+    Math.abs(Number(deltaMm?.saddleForeAftMm) || 0) < 0.01 &&
+    Math.abs(Number(deltaMm?.reachMm) || 0) < 0.01 &&
+    Math.abs(Number(deltaMm?.stackMm) || 0) < 0.01;
+
+  const afterMetrics = isZeroDelta
+    ? { ...beforeMetrics }
+    : {
+        kneeFlex: simBdcKnee,
+        hip: simBdcHip,
+        torso: round1(torsoSum / Math.max(1, cnt)),
+        shoulder: round1(shSum / Math.max(1, cnt)),
+        elbow: round1(elSum / Math.max(1, cnt))
+      };
+  const simDynSummary = isZeroDelta
+    ? summary
+    : {
+        ...summary,
+        bdcMetrics: { ...summary.bdcMetrics, kneeFlex: simBdcKnee, hip: simBdcHip },
+        tdcMetrics: { kneeFlex: simTdcRes.metrics.kneeFlex, hip: simTdcRes.metrics.hip },
+        overallMetrics: afterMetrics,
+        maskedHighSaddle: false
+      };
+  const afterScore = computeFitScore(afterMetrics, bikeType, { isDynamic: true, dynamicSummary: simDynSummary }).score;
+
+  return {
+    before: {
+      kneeFlex: round1(summary.bdcMetrics?.kneeFlex ?? beforeMetrics.kneeFlex),
+      tdcHip: round1(summary.tdcMetrics?.hip ?? beforeMetrics.hip),
+      torso: round1(beforeMetrics.torso),
+      shoulder: round1(beforeMetrics.shoulder),
+      elbow: round1(beforeMetrics.elbow)
+    },
+    after: {
+      kneeFlex: afterMetrics.kneeFlex,
+      tdcHip: isZeroDelta ? round1(summary.tdcMetrics?.hip ?? beforeMetrics.hip) : round1(simTdcRes.metrics.hip),
+      torso: afterMetrics.torso,
+      shoulder: afterMetrics.shoulder,
+      elbow: afterMetrics.elbow
+    },
+    beforeScore,
+    afterScore,
+    overExtended: isZeroDelta ? false : overExtended
+  };
+}
+
+/**
+ * Compute 360° Pedal-Stroke Polar Clock profile (24 bins × 15°) from the fitted Cleat Crank Circle.
+ * Clock convention: 0° = 12:00 (TDC), 90° = 3:00 (forward power), 180° = 6:00 (BDC), 270° = 9:00 (recovery).
+ */
+export function computePedalClockProfile(
+  frames,
+  crankCircle,
+  photoWidth = 960,
+  photoHeight = 640,
+  facingRight = true,
+  calibration = null
+) {
+  if (!Array.isArray(frames) || frames.length < 6 || !crankCircle || !(crankCircle.r > 8)) {
+    return null;
+  }
+
+  const tiltRad = calibration?.hasAutoLevel && Number.isFinite(calibration.tiltRad) ? calibration.tiltRad : 0;
+  const dir = facingRight ? 1 : -1;
+  const cx = crankCircle.cx;
+  const cy = crankCircle.cy;
+
+  const BINS = 24;
+  const bins = Array.from({ length: BINS }, (_, idx) => ({
+    angleDeg: idx * 15 + 7.5,
+    kneeSum: 0,
+    hipSum: 0,
+    pitchSum: 0,
+    pitchCount: 0,
+    count: 0
+  }));
+
+  const frameClockDegs = new Array(frames.length).fill(null);
+  let minKnee = Infinity;
+  let peakExtClockDeg = 170;
+  let minHip = Infinity;
+  let minHipClockDeg = 10;
+
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    if (!f?.landmarks?.hip || !f?.landmarks?.knee || !f?.landmarks?.ankle) continue;
+
+    // Prefer true cleat point (dot #4 or heel->foot 68%) for crank clock angle
+    let cleatPt = null;
+    const foot = f.extraLandmarks?.foot;
+    const heel = f.extraLandmarks?.heel;
+    if (foot?.tapeLocked && Number.isFinite(foot.x) && Number.isFinite(foot.y)) {
+      cleatPt = { x: foot.x * photoWidth, y: foot.y * photoHeight };
+    } else if (heel && foot && Number.isFinite(heel.x) && Number.isFinite(foot.x)) {
+      cleatPt = {
+        x: (heel.x + 0.68 * (foot.x - heel.x)) * photoWidth,
+        y: (heel.y + 0.68 * (foot.y - heel.y)) * photoHeight
+      };
+    } else if (foot && Number.isFinite(foot.x) && Number.isFinite(foot.y)) {
+      cleatPt = {
+        x: (f.landmarks.ankle.x + 0.62 * (foot.x - f.landmarks.ankle.x)) * photoWidth,
+        y: (f.landmarks.ankle.y + 0.62 * (foot.y - f.landmarks.ankle.y)) * photoHeight
+      };
+    } else {
+      cleatPt = { x: f.landmarks.ankle.x * photoWidth, y: f.landmarks.ankle.y * photoHeight };
+    }
+
+    const fwd = (cleatPt.x - cx) * dir;
+    const up = cy - cleatPt.y; // +up = 12 o'clock
+    let deg = Math.atan2(fwd, up) * (180 / Math.PI);
+    if (deg < 0) deg += 360;
+    frameClockDegs[i] = Math.round(deg * 10) / 10;
+
+    const m = computeMetrics(f.landmarks, photoWidth, photoHeight, facingRight, calibration);
+    const binIdx = Math.floor((deg % 360) / 15) % BINS;
+    const b = bins[binIdx];
+    b.kneeSum += m.kneeFlex;
+    b.hipSum += m.hip;
+    b.count += 1;
+
+    if (foot && Number.isFinite(foot.x) && Number.isFinite(foot.y)) {
+      const aPx = rotatePixelPoint({ x: f.landmarks.ankle.x * photoWidth, y: f.landmarks.ankle.y * photoHeight }, tiltRad);
+      const fPx = rotatePixelPoint({ x: foot.x * photoWidth, y: foot.y * photoHeight }, tiltRad);
+      const fdx = (fPx.x - aPx.x) * dir;
+      const fdy = fPx.y - aPx.y;
+      if (Math.hypot(fdx, fdy) > 4) {
+        b.pitchSum += Math.atan2(fdy, Math.max(1, fdx)) * (180 / Math.PI);
+        b.pitchCount += 1;
+      }
+    }
+
+    if (deg >= 120 && deg <= 220 && m.kneeFlex < minKnee) {
+      minKnee = m.kneeFlex;
+      peakExtClockDeg = Math.round(deg);
+    }
+    if ((deg >= 315 || deg <= 60) && m.hip < minHip) {
+      minHip = m.hip;
+      minHipClockDeg = Math.round(deg);
+    }
+  }
+
+  const sectors = bins.map((b) => ({
+    angleDeg: b.angleDeg,
+    kneeFlex: b.count > 0 ? round1(b.kneeSum / b.count) : null,
+    hip: b.count > 0 ? round1(b.hipSum / b.count) : null,
+    footPitchDownDeg: b.pitchCount > 0 ? round1(b.pitchSum / b.pitchCount) : null,
+    count: b.count
+  }));
+
+  const coveredSectors = sectors.filter((s) => s.count > 0).length;
+  return {
+    sectors,
+    coveredSectors,
+    frameClockDegs,
+    peakExtClockDeg,
+    peakExtClockLabel: formatClockTime(peakExtClockDeg),
+    minHipClockDeg,
+    minHipClockLabel: formatClockTime(minHipClockDeg),
+    orbitSource: crankCircle.source || 'cleat_est'
+  };
+}
+

@@ -1222,6 +1222,77 @@ body {
   border: 1px solid var(--color-border);
 }
 
+/* Video Dock Trails toggle + Live What-If IK Fit Simulator + Polar Clock Split (v32) */
+.vf-dock-btn.is-active {
+  background: rgba(47, 179, 115, 0.22);
+  border-color: rgba(74, 222, 128, 0.65);
+  color: #86efac;
+}
+.vf-sim-card {
+  border-left: 3px solid #06b6d4;
+}
+.vf-sim-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+@media (max-width: 560px) {
+  .vf-sim-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.vf-sim-control {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-alt);
+  border: 1px solid var(--color-border);
+}
+.vf-sim-val {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--color-accent);
+}
+.vf-sim-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 0.4rem;
+}
+.vf-sim-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  padding: 0.4rem 0.52rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-alt);
+  border: 1px solid var(--color-border);
+}
+.vf-sim-kpi--ok {
+  border-color: rgba(47, 179, 115, 0.5);
+}
+.vf-sim-kpi--warn {
+  border-color: rgba(217, 119, 6, 0.5);
+}
+.vf-sim-kpi--err {
+  border-color: rgba(220, 38, 38, 0.5);
+}
+.vf-sim-kpi-val {
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+.vf-charts-split {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.7rem;
+}
+@media (min-width: 780px) {
+  .vf-charts-split {
+    grid-template-columns: 1.25fr 1fr;
+  }
+}
+
 /* Accessibility: keyboard focus ring & reduced motion */
 :focus-visible {
   outline: 2px solid var(--color-accent);

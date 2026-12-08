@@ -18,7 +18,7 @@ import {
   CONFIDENCE_LOCALES,
   SCORE_HEADLINES,
   PAIN_LOCALES
-} from './i18n-locales.js?v=30';
+} from './i18n-locales.js?v=32';
 
 export { SUPPORTED_LANGS, LANG_META };
 

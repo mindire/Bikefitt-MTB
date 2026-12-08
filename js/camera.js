@@ -11,9 +11,27 @@
  * - Non-obscuring top-center floating recording pill HUD + gimbal-lock-free horizon leveler
  */
 
-import { t } from './i18n.js?v=30';
+import { t } from './i18n.js?v=32';
 
 const LENS_PREF_KEY = 'velofit_cam_lens_v2';
+const DURATION_PREF_KEY = 'velofit_cam_dur_v1';
+const ALLOWED_RECORD_SECS = [5, 7, 10, 15];
+
+function loadSavedDurationPref() {
+  try {
+    const val = Number(localStorage.getItem(DURATION_PREF_KEY));
+    if (ALLOWED_RECORD_SECS.includes(val)) return val;
+  } catch (_) {}
+  return 7;
+}
+
+function saveDurationPref(sec) {
+  try {
+    if (ALLOWED_RECORD_SECS.includes(sec)) {
+      localStorage.setItem(DURATION_PREF_KEY, String(sec));
+    }
+  } catch (_) {}
+}
 
 function loadSavedLensPrefs() {
   try {
@@ -110,6 +128,7 @@ export function createCameraController(elements, callbacks = {}) {
   let stream = null;
   let facingMode = 'environment';
   let timerSec = 5;
+  let recordSec = loadSavedDurationPref();
   let beepsEnabled = true;
   let countdownId = null;
   let audioCtx = null;
@@ -168,8 +187,8 @@ export function createCameraController(elements, callbacks = {}) {
   }
 
   function getStartButtonLabel() {
-    if (mode === 'video') return t('camShutterVideo', { sec: timerSec });
-    if (mode === 'rear') return t('camShutterRear', { sec: timerSec });
+    if (mode === 'video') return t('camShutterVideo', { sec: timerSec, dur: recordSec });
+    if (mode === 'rear') return t('camShutterRear', { sec: timerSec, dur: recordSec });
     return t('camShutterPhoto', { sec: timerSec });
   }
 
@@ -245,6 +264,23 @@ export function createCameraController(elements, callbacks = {}) {
     }
   }
 
+  function updateDurationButtons() {
+    const durRow = getEl('camera-dur-row');
+    if (durRow) durRow.classList.toggle('vf-hidden', mode === 'photo');
+    for (const sec of ALLOWED_RECORD_SECS) {
+      const btn = getEl(`rec-dur-${sec}s`);
+      if (!btn) continue;
+      const active = sec === recordSec;
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      btn.classList.toggle('active', active);
+    }
+    applyTitleAndIdleLevel();
+    updateOverlayHint();
+    if (startBtn && startBtn.dataset.counting !== 'true') {
+      startBtn.textContent = getStartButtonLabel();
+    }
+  }
+
   function updateBeepButton() {
     if (!beepBtn) return;
     beepBtn.setAttribute('aria-pressed', beepsEnabled ? 'true' : 'false');
@@ -255,10 +291,13 @@ export function createCameraController(elements, callbacks = {}) {
     const hintEl = getEl('camera-overlay-hint');
     if (!hintEl) return;
     const isPortraitFeed = video && video.videoHeight > video.videoWidth;
+    const frames = recordSec * 30;
     if (mode === 'rear') {
-      hintEl.textContent = t('camHintRear');
+      hintEl.textContent = t('camHintRear', { dur: recordSec, frames });
     } else if (mode === 'video') {
-      hintEl.textContent = isPortraitFeed ? t('camHintVideoPortrait') : t('camHintVideoLand');
+      hintEl.textContent = isPortraitFeed
+        ? t('camHintVideoPortrait', { dur: recordSec, frames })
+        : t('camHintVideoLand', { dur: recordSec, frames });
     } else {
       hintEl.textContent = isPortraitFeed ? t('camHintPhotoPortrait') : t('camHintPhotoLand');
     }
@@ -597,13 +636,13 @@ export function createCameraController(elements, callbacks = {}) {
     const totalMs = warmupMs + recordMs;
     const targetFps = 30;
     const minFrameGapMs = 1000 / targetFps;
-    const maxFrames = Math.min(210, Math.round(recordSec * targetFps));
+    const maxFrames = Math.min(450, Math.round(recordSec * targetFps));
     const capturedFrames = [];
     const pendingEncodes = [];
     const rollSamples = [];
 
-    // 4-slot reusable canvas ring buffer (~3.6 MB total instead of 210 textures)
-    const RING_SLOTS = 4;
+    // 8-slot reusable canvas ring buffer (~7 MB total instead of 450 uncompressed textures)
+    const RING_SLOTS = 8;
     const ringCanvases = Array.from({ length: RING_SLOTS }, () => document.createElement('canvas'));
     const ringCtxs = ringCanvases.map((c) => c.getContext('2d', { alpha: false }));
     let captureIdx = 0;
@@ -853,7 +892,7 @@ export function createCameraController(elements, callbacks = {}) {
         clearInterval(countdownId);
         countdownId = null;
         if (mode === 'video' || mode === 'rear') {
-          startVideoRecording(7.0);
+          startVideoRecording(recordSec);
         } else {
           cancelCountdown();
           captureFrame();
@@ -921,9 +960,9 @@ export function createCameraController(elements, callbacks = {}) {
     if (titleEl) {
       titleEl.textContent =
         mode === 'rear'
-          ? t('camTitleRear')
+          ? t('camTitleRear', { dur: recordSec })
           : mode === 'video'
-            ? t('camTitleSide')
+            ? t('camTitleSide', { dur: recordSec })
             : t('camTitlePhoto');
     }
     if (flipBtn) {
@@ -963,6 +1002,7 @@ export function createCameraController(elements, callbacks = {}) {
     updateOverlayHint();
     cancelCountdown();
     updateTimerButtons();
+    updateDurationButtons();
     updateBeepButton();
     modal.classList.remove('vf-hidden');
     modal.setAttribute('aria-hidden', 'false');
@@ -1055,6 +1095,16 @@ export function createCameraController(elements, callbacks = {}) {
       timerSec = Number(secStr);
       updateTimerButtons();
       if (callbacks.onTimerChange) callbacks.onTimerChange(timerSec);
+    });
+  }
+  for (const sec of ALLOWED_RECORD_SECS) {
+    const durBtn = getEl(`rec-dur-${sec}s`);
+    if (!durBtn) continue;
+    durBtn.addEventListener('click', () => {
+      cancelCountdown();
+      recordSec = sec;
+      saveDurationPref(sec);
+      updateDurationButtons();
     });
   }
 

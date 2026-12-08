@@ -10,8 +10,8 @@
  */
 
 import { BIKE_PROFILES, LANDMARK_META, LANDMARK_ORDER, getDisciplineTargets } from './kb.js?v=25';
-import { computeMetrics, evaluateStatus } from './biomechanics.js?v=30';
-import { t, tLandmark } from './i18n.js?v=30';
+import { computeMetrics, evaluateStatus } from './biomechanics.js?v=32';
+import { t, tLandmark } from './i18n.js?v=32';
 
 const SKELETON_SEGMENTS = [
   ['ankle', 'knee'],
@@ -168,6 +168,9 @@ export function createCanvasEditor(canvas, callbacks = {}) {
   let dragStartSnapshot = null;
   let calibration = null;
   let crankCircle = null;
+  let trails = null;
+  let showTrails = true;
+  let ghostLandmarks = null;
   let calMode = null;
   let calPendingPoints = [];
   let calCompleteCb = null;
@@ -252,24 +255,116 @@ export function createCanvasEditor(canvas, callbacks = {}) {
     const metrics = computeMetrics(landmarks, photoWidth, photoHeight, facingRight, calibration);
     const targets = getDisciplineTargets(bikeType, isDynamic);
 
-    // Subtle dashed emerald crank-orbit ring (video mode)
+    // 1. Cleat / Pedal-Spindle Crank-Orbit Ring + Bottom Bracket crosshair (video mode)
     if (isDynamic && crankCircle && crankCircle.rNormX > 0 && crankCircle.rNormY > 0) {
+      const ccx = drawRect.x + crankCircle.cxNorm * drawRect.w;
+      const ccy = drawRect.y + crankCircle.cyNorm * drawRect.h;
+      const rx = crankCircle.rNormX * drawRect.w;
+      const ry = crankCircle.rNormY * drawRect.h;
+
       ctx.save();
-      ctx.strokeStyle = 'rgba(47, 179, 115, 0.55)';
-      ctx.lineWidth = 1.6;
-      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = 'rgba(47, 179, 115, 0.65)';
+      ctx.lineWidth = 1.75;
+      ctx.setLineDash([5, 4]);
       ctx.beginPath();
-      ctx.ellipse(
-        drawRect.x + crankCircle.cxNorm * drawRect.w,
-        drawRect.y + crankCircle.cyNorm * drawRect.h,
-        crankCircle.rNormX * drawRect.w,
-        crankCircle.rNormY * drawRect.h,
-        0,
-        0,
-        Math.PI * 2
-      );
+      ctx.ellipse(ccx, ccy, rx, ry, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Subtle 12/3/6/9 clock ticks on cleat crank orbit
+      ctx.strokeStyle = 'rgba(47, 179, 115, 0.72)';
+      ctx.lineWidth = 1.4;
+      for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+        ctx.beginPath();
+        ctx.moveTo(ccx + dx * (rx - 4), ccy + dy * (ry - 4));
+        ctx.lineTo(ccx + dx * (rx + 4), ccy + dy * (ry + 4));
+        ctx.stroke();
+      }
+
+      // Crisp Bottom Bracket center crosshair (+)
+      ctx.strokeStyle = 'rgba(74, 222, 128, 0.9)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(ccx - 5.5, ccy);
+      ctx.lineTo(ccx + 5.5, ccy);
+      ctx.moveTo(ccx, ccy - 5.5);
+      ctx.lineTo(ccx, ccy + 5.5);
       ctx.stroke();
       ctx.restore();
+    }
+
+    // 2. Motion-Trail Ribbons (Cleat orbit, Knee arc, Hip bounce cloud)
+    if (isDynamic && showTrails && trails) {
+      ctx.save();
+      const drawRibbon = (pts, strokeStyle, widthPx) => {
+        if (!Array.isArray(pts) || pts.length < 3) return;
+        ctx.strokeStyle = strokeStyle;
+        ctx.lineWidth = widthPx;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        for (let i = 0; i < pts.length; i++) {
+          const p = normToCanvas(pts[i]);
+          if (i === 0) ctx.moveTo(p.x, p.y);
+          else ctx.lineTo(p.x, p.y);
+        }
+        ctx.stroke();
+      };
+      drawRibbon(trails.cleat, 'rgba(52, 211, 153, 0.32)', 2.0);
+      drawRibbon(trails.knee, 'rgba(56, 189, 248, 0.34)', 2.0);
+      if (Array.isArray(trails.hip) && trails.hip.length > 0) {
+        ctx.fillStyle = 'rgba(251, 191, 36, 0.42)';
+        const stride = Math.max(1, Math.floor(trails.hip.length / 80));
+        for (let i = 0; i < trails.hip.length; i += stride) {
+          const hp = normToCanvas(trails.hip[i]);
+          ctx.beginPath();
+          ctx.arc(hp.x, hp.y, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    // 3. Live "What-If" Simulated IK Ghost Skeleton Overlay (drawn behind active pins for clarity)
+    if (ghostLandmarks) {
+      const GP = {};
+      let okGhost = true;
+      for (const k of LANDMARK_ORDER) {
+        if (!ghostLandmarks[k]) { okGhost = false; break; }
+        GP[k] = normToCanvas(ghostLandmarks[k]);
+      }
+      if (okGhost) {
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = 'rgba(6, 182, 212, 0.38)';
+        ctx.lineWidth = 6;
+        for (const [a, b] of SKELETON_SEGMENTS) {
+          ctx.beginPath();
+          ctx.moveTo(GP[a].x, GP[a].y);
+          ctx.lineTo(GP[b].x, GP[b].y);
+          ctx.stroke();
+        }
+        ctx.strokeStyle = '#22d3ee';
+        ctx.lineWidth = 2.6;
+        ctx.setLineDash([6, 4]);
+        for (const [a, b] of SKELETON_SEGMENTS) {
+          ctx.beginPath();
+          ctx.moveTo(GP[a].x, GP[a].y);
+          ctx.lineTo(GP[b].x, GP[b].y);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        for (const k of LANDMARK_ORDER) {
+          ctx.beginPath();
+          ctx.arc(GP[k].x, GP[k].y, 5.5, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(34, 211, 238, 0.88)';
+          ctx.fill();
+          ctx.lineWidth = 1.6;
+          ctx.strokeStyle = '#083344';
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
     }
 
     // Horizontal reference dashed line at hip
@@ -698,11 +793,22 @@ export function createCanvasEditor(canvas, callbacks = {}) {
       if (opts.facingRight !== undefined) facingRight = opts.facingRight;
       if (opts.calibration !== undefined) calibration = opts.calibration;
       if (opts.crankCircle !== undefined) crankCircle = opts.crankCircle || null;
+      if (opts.trails !== undefined) trails = opts.trails || null;
+      if (opts.showTrails !== undefined) showTrails = Boolean(opts.showTrails);
+      if (opts.ghostLandmarks !== undefined) ghostLandmarks = opts.ghostLandmarks || null;
       if (opts.clearUndo) {
         undoStack = [];
         if (callbacks.onUndoStateChange) callbacks.onUndoStateChange(false);
       }
       resize();
+      render();
+    },
+    setGhostLandmarks(lms) {
+      ghostLandmarks = lms || null;
+      render();
+    },
+    setShowTrails(flag) {
+      showTrails = Boolean(flag);
       render();
     },
     startCalibration(mode, onComplete) {

@@ -25,6 +25,7 @@ import {
   cmToInputValue,
   formatCm,
   formatCrankMm,
+  formatDeltaMm,
   formatMm,
   formatMmRange,
   inputValueToCm
@@ -38,19 +39,24 @@ import {
   computeFitConfidence,
   computeFitScore,
   computeMetrics,
+  computePedalClockProfile,
+  computeRecommendedSliders,
   evaluateStatus,
   extractPainRisks,
   generateRecommendations,
   mergeBikeCalibration,
-  mirrorLandmarks
-} from './biomechanics.js?v=30';
+  mirrorLandmarks,
+  simulateDynamicClipFit,
+  simulateFitAdjustment
+} from './biomechanics.js?v=32';
 import { createDemoRider, getDefaultLandmarks } from './demo-generator.js';
 import { POSE_STATES, createPoseService } from './pose-service.js?v=30';
 import { compressPhotoForStorage, storage } from './storage.js?v=25';
-import { createCanvasEditor, loadNormalizedImage } from './canvas-editor.js?v=30';
-import { createCameraController } from './camera.js?v=30';
-import { createHistoryController } from './history-ui.js?v=30';
+import { createCanvasEditor, loadNormalizedImage } from './canvas-editor.js?v=32';
+import { createCameraController } from './camera.js?v=32';
+import { createHistoryController } from './history-ui.js?v=32';
 import {
+  MAX_VIDEO_SECONDS,
   analyzeCapturedFrames,
   analyzeRearViewFile,
   analyzeRearViewFrames,
@@ -58,16 +64,17 @@ import {
   createDynamicDemoClip,
   drawAngleGraph,
   drawDynamicFrame,
+  drawPedalClockChart,
   drawSanityWaveform,
   refineYellowTapeMarkers
-} from './video-analyzer.js?v=30';
+} from './video-analyzer.js?v=32';
 import {
   mountTapeVideoGuide,
   renderInteractivePainMap,
   renderPainZoneSvg,
   renderPaintersTapeSvg,
   renderPinGuideSvg
-} from './diagrams.js?v=30';
+} from './diagrams.js?v=32';
 import {
   applyDomTranslations,
   detectInitialLang,
@@ -87,7 +94,7 @@ import {
   tPainBadgeLabel,
   tProtocol,
   tScoreHeadline
-} from './i18n.js?v=30';
+} from './i18n.js?v=32';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -143,7 +150,9 @@ const state = {
   dynamicFrameIdx: 0,
   dynamicPlaying: false,
   dynamicSpeed: 0.5,
-  dynamicTimerId: null
+  dynamicTimerId: null,
+  showTrails: true,
+  simDelta: { saddleHeightMm: 0, saddleForeAftMm: 0, reachMm: 0, stackMm: 0 }
 };
 
 const LOCAL_FULL_MODEL = new URL('../vendor/mediapipe/models/pose_landmarker_full.task', import.meta.url).href;
@@ -321,6 +330,7 @@ function applyUnits(unit, { persist = true } = {}) {
   renderCalculator();
   renderVideoFindingsCard();
   renderDynamicMetricsStrip(state.dynamicClip);
+  renderWhatIfSimulator();
   if (state.step === 3) renderReport();
   if (historyCtrl) historyCtrl.rerender();
 
@@ -348,6 +358,7 @@ function applyLanguage(lang, { persist = true } = {}) {
   syncEditorData();
   renderVideoFindingsCard();
   renderDynamicMetricsStrip(state.dynamicClip);
+  renderWhatIfSimulator();
   if (state.dynamicClip) renderDynamicView();
 
   const playBtn = document.getElementById('vid-play-btn');
@@ -498,6 +509,7 @@ function goToStep(stepNum) {
       syncEditorData();
       renderPinChips();
       renderLiveAngles();
+      renderWhatIfSimulator();
     });
   }
   if (stepNum === 3) {
@@ -592,6 +604,16 @@ function recomputeDynamicSummary() {
     state.calibration
   );
   clip.summary = summary;
+  if (clip.crankCircle) {
+    clip.clockProfile = computePedalClockProfile(
+      clip.frames,
+      clip.crankCircle,
+      clip.width,
+      clip.height,
+      clip.facingRight,
+      state.calibration
+    );
+  }
   if (summary) {
     clip.pinFrames?.([summary.bdcIndex, summary.tdcIndex, summary.threeOclockIndex]).catch(() => {});
     if (state.step === 2) {
@@ -603,6 +625,7 @@ function recomputeDynamicSummary() {
   }
   renderDynamicMetricsStrip(clip);
   renderVideoFindingsCard();
+  renderWhatIfSimulator();
 }
 
 function renderTrackingQualityStrip(clip = state.dynamicClip) {
@@ -626,11 +649,12 @@ function renderTrackingQualityStrip(clip = state.dynamicClip) {
     pills.push(`<span class="vf-q-pill">${escapeHtml(t('qEnginePill', { model: 'Demo', delegate: `${clip.fps || 30}fps` }))}</span>`);
   }
 
-  // 2. Crank circle fit %
+  // 2. Cleat / Crank circle fit %
   if (ts.crankCircle && Number.isFinite(ts.crankCircle.inlierRatio)) {
     const fitPct = Math.round(ts.crankCircle.inlierRatio * 100);
     const cls = fitPct >= 80 ? 'vf-q-pill--ok' : fitPct >= 55 ? '' : 'vf-q-pill--warn';
-    pills.push(`<span class="vf-q-pill ${cls}">${escapeHtml(t('qCrankFit', { pct: fitPct }))}</span>`);
+    const isCleat = ts.crankCircle.source === 'cleat_tape' || ts.crankCircle.source === 'cleat_est';
+    pills.push(`<span class="vf-q-pill ${cls}">${escapeHtml(t(isCleat ? 'qCleatOrbit' : 'qCrankFit', { pct: fitPct }))}</span>`);
   }
 
   // 3. Viterbi swaps & physics glitches repaired
@@ -719,6 +743,7 @@ function selectBikeType(bikeTypeId) {
   syncBodyInputsFromState();
   renderCalculator();
   recomputeDynamicSummary();
+  renderWhatIfSimulator();
   if (state.step === 2) {
     syncEditorData();
     renderLiveAngles();
@@ -810,6 +835,7 @@ async function ingestRealPhoto(source) {
     state.calibration = null;
     state.usedTapeSnap = false;
     dynamicUndoPropagationStack = [];
+    resetWhatIfSimulator({ rerender: false });
     updateCalibrationUi();
     document.getElementById('dynamic-video-panel')?.classList.add('vf-hidden');
     document.getElementById('dynamic-metrics-strip')?.classList.add('vf-hidden');
@@ -847,6 +873,8 @@ async function ingestRealPhoto(source) {
         facingRight: state.facingRight,
         calibration: null,
         crankCircle: null,
+        trails: null,
+        ghostLandmarks: null,
         clearUndo: true
       });
     }
@@ -946,6 +974,7 @@ async function loadDemo(kind = 'road', navigate = true) {
   state.calibration = null;
   state.usedTapeSnap = false;
   dynamicUndoPropagationStack = [];
+  resetWhatIfSimulator({ rerender: false });
   updateCalibrationUi();
   document.getElementById('dynamic-video-panel')?.classList.add('vf-hidden');
   document.getElementById('dynamic-metrics-strip')?.classList.add('vf-hidden');
@@ -1007,17 +1036,206 @@ async function loadDemo(kind = 'road', navigate = true) {
   const profLoc = tBikeProfile(demo.bikeType);
   setAiBanner('DEMO_BYPASS', t('aiDemoStudio', { label: profLoc.name || demo.label }));
   if (navigate) goToStep(2);
-  else syncEditorData();
+  else {
+    syncEditorData();
+    renderWhatIfSimulator();
+  }
 }
 
 // =========================================================================
-// STEP 2: PIN EDITOR UI, MICRO-NUDGE & LIVE ANGLES
+// STEP 2: PIN EDITOR UI, WHAT-IF IK SIMULATOR, MICRO-NUDGE & LIVE ANGLES
 // =========================================================================
 function updateFacingButton() {
   const btn = document.getElementById('toggle-facing-btn');
   if (btn) {
     btn.textContent = t(state.facingRight ? 'facingRightBtn' : 'facingLeftBtn');
   }
+}
+
+function hasActiveSimDelta() {
+  const d = state.simDelta;
+  return Boolean(
+    d && (Math.abs(d.saddleHeightMm) > 0.01 || Math.abs(d.saddleForeAftMm) > 0.01 || Math.abs(d.reachMm) > 0.01 || Math.abs(d.stackMm) > 0.01)
+  );
+}
+
+function computeLiveGhostLandmarks() {
+  if (!hasActiveSimDelta() || !state.landmarks) return null;
+  const res = simulateFitAdjustment(state.landmarks, state.simDelta, {
+    photoWidth: state.photoWidth,
+    photoHeight: state.photoHeight,
+    facingRight: state.facingRight,
+    calibration: state.calibration,
+    crankCircle: state.dynamicClip?.crankCircle || null
+  });
+  return res?.landmarks || null;
+}
+
+function resetWhatIfSimulator({ rerender = true } = {}) {
+  state.simDelta = { saddleHeightMm: 0, saddleForeAftMm: 0, reachMm: 0, stackMm: 0 };
+  const ids = ['sim-saddle-h', 'sim-saddle-fa', 'sim-reach', 'sim-stack'];
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (el) el.value = '0';
+  }
+  canvasEditor?.setGhostLandmarks(null);
+  if (rerender) renderWhatIfSimulator();
+}
+
+function renderWhatIfSimulator() {
+  const d = state.simDelta || { saddleHeightMm: 0, saddleForeAftMm: 0, reachMm: 0, stackMm: 0 };
+  const fmtSlider = (mm) => (Math.abs(mm) < 0.01 ? formatMm(0, state.units) : formatDeltaMm(mm, state.units));
+  const mapVals = [
+    ['sim-saddle-h-val', d.saddleHeightMm],
+    ['sim-saddle-fa-val', d.saddleForeAftMm],
+    ['sim-reach-val', d.reachMm],
+    ['sim-stack-val', d.stackMm]
+  ];
+  for (const [id, val] of mapVals) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = fmtSlider(val);
+  }
+
+  const active = hasActiveSimDelta();
+  const ghost = active ? computeLiveGhostLandmarks() : null;
+  canvasEditor?.setGhostLandmarks(ghost);
+
+  const badgeEl = document.getElementById('sim-status-badge');
+  const kpiWrap = document.getElementById('sim-kpi-strip');
+  if (!kpiWrap) return;
+
+  const clip = state.dynamicClip;
+  const isDynamic = Boolean(clip?.frames?.length && clip?.summary);
+  const targets = getDisciplineTargets(state.bikeType, isDynamic);
+
+  let sim = null;
+  if (isDynamic) {
+    sim = simulateDynamicClipFit(
+      clip.frames,
+      d,
+      state.bikeType,
+      clip.width,
+      clip.height,
+      clip.facingRight,
+      state.calibration,
+      clip.crankCircle,
+      clip.summary
+    );
+  } else if (state.landmarks) {
+    const beforeM = computeMetrics(state.landmarks, state.photoWidth, state.photoHeight, state.facingRight, state.calibration);
+    const res = simulateFitAdjustment(state.landmarks, d, {
+      photoWidth: state.photoWidth,
+      photoHeight: state.photoHeight,
+      facingRight: state.facingRight,
+      calibration: state.calibration,
+      crankCircle: null
+    });
+    const afterM = res.metrics;
+    sim = {
+      before: {
+        kneeFlex: beforeM.kneeFlex,
+        tdcHip: null,
+        torso: beforeM.torso,
+        shoulder: beforeM.shoulder,
+        elbow: beforeM.elbow
+      },
+      after: {
+        kneeFlex: afterM.kneeFlex,
+        tdcHip: null,
+        torso: afterM.torso,
+        shoulder: afterM.shoulder,
+        elbow: afterM.elbow
+      },
+      beforeScore: computeFitScore(beforeM, state.bikeType, { isDynamic: false }).score,
+      afterScore: computeFitScore(afterM, state.bikeType, { isDynamic: false }).score,
+      overExtended: Boolean(res.overExtended)
+    };
+  }
+
+  if (badgeEl) {
+    if (active && sim) {
+      const diff = sim.afterScore - sim.beforeScore;
+      const sign = diff > 0 ? '+' : '';
+      badgeEl.textContent = `${sim.beforeScore} → ${sim.afterScore} (${sign}${diff})`;
+      badgeEl.className = `vf-badge ${sim.afterScore >= 85 ? 'vf-badge--success' : sim.afterScore >= sim.beforeScore ? 'vf-badge--accent' : 'vf-badge--warning'} vf-mono`;
+    } else {
+      badgeEl.textContent = t('simDrawerBadge');
+      badgeEl.className = 'vf-badge vf-badge--accent';
+    }
+  }
+
+  if (!sim) {
+    kpiWrap.innerHTML = '';
+    return;
+  }
+
+  const tileCls = (val, tg) => {
+    const st = evaluateStatus(val, tg);
+    return st === 'optimal' ? 'vf-sim-kpi--ok' : st === 'borderline' ? 'vf-sim-kpi--warn' : 'vf-sim-kpi--err';
+  };
+  const fmtPair = (b, a, unit = '°') => {
+    const br = Math.round(b);
+    const ar = Math.round(a);
+    return active && br !== ar ? `${br}${unit} → ${ar}${unit}` : `${ar}${unit}`;
+  };
+
+  const scoreCls = sim.afterScore >= 85 ? 'vf-sim-kpi--ok' : sim.afterScore >= 65 ? 'vf-sim-kpi--warn' : 'vf-sim-kpi--err';
+  const cards = [
+    {
+      label: t('simScoreLabel'),
+      val: active && sim.beforeScore !== sim.afterScore ? `${sim.beforeScore} → ${sim.afterScore}` : `${sim.afterScore}/100`,
+      sub: active && sim.afterScore !== sim.beforeScore ? `${sim.afterScore > sim.beforeScore ? '+' : ''}${sim.afterScore - sim.beforeScore} pts` : '0–100',
+      cls: scoreCls
+    },
+    {
+      label: isDynamic ? t('metricPeakExt') : tAngleShort('kneeFlex'),
+      val: fmtPair(sim.before.kneeFlex, sim.after.kneeFlex),
+      sub: `${targets.kneeFlex.min}–${targets.kneeFlex.max}°`,
+      cls: tileCls(sim.after.kneeFlex, targets.kneeFlex)
+    },
+    ...(isDynamic && Number.isFinite(sim.after.tdcHip)
+      ? [{
+          label: t('metricMinTdcHip'),
+          val: fmtPair(sim.before.tdcHip, sim.after.tdcHip),
+          sub: `≥${targets.hipClosedTdc?.min ?? 48}°`,
+          cls: sim.after.tdcHip >= (targets.hipClosedTdc?.min ?? 48) ? 'vf-sim-kpi--ok' : 'vf-sim-kpi--warn'
+        }]
+      : []),
+    {
+      label: tAngleShort('torso'),
+      val: fmtPair(sim.before.torso, sim.after.torso),
+      sub: `${targets.torso.min}–${targets.torso.max}°`,
+      cls: tileCls(sim.after.torso, targets.torso)
+    },
+    {
+      label: tAngleShort('shoulder'),
+      val: fmtPair(sim.before.shoulder, sim.after.shoulder),
+      sub: `${targets.shoulder.min}–${targets.shoulder.max}°`,
+      cls: tileCls(sim.after.shoulder, targets.shoulder)
+    },
+    {
+      label: tAngleShort('elbow'),
+      val: fmtPair(sim.before.elbow, sim.after.elbow),
+      sub: `${targets.elbow.min}–${targets.elbow.max}°`,
+      cls: tileCls(sim.after.elbow, targets.elbow)
+    }
+  ];
+
+  const warnHtml = sim.overExtended && active
+    ? `<div class="vf-callout vf-callout--warning" style="grid-column:1/-1;padding:0.35rem 0.55rem;font-size:0.76rem;">${escapeHtml(t('simOverExtWarn'))}</div>`
+    : '';
+
+  kpiWrap.innerHTML =
+    cards
+      .map(
+        (c) => `
+      <div class="vf-sim-kpi ${c.cls}">
+        <span class="vf-card-subtitle">${escapeHtml(c.label)}</span>
+        <strong class="vf-sim-kpi-val vf-mono vf-tabular">${escapeHtml(c.val)}</strong>
+        <span class="vf-card-subtitle vf-mono" style="font-size:0.7rem;">${escapeHtml(c.sub)}</span>
+      </div>`
+      )
+      .join('') + warnHtml;
 }
 
 function syncEditorData() {
@@ -1031,7 +1249,10 @@ function syncEditorData() {
     isDynamic: Boolean(state.dynamicClip),
     facingRight: state.facingRight,
     calibration: state.calibration,
-    crankCircle: state.dynamicClip?.crankCircle || null
+    crankCircle: state.dynamicClip?.crankCircle || null,
+    trails: state.dynamicClip?.trails || null,
+    showTrails: state.showTrails,
+    ghostLandmarks: computeLiveGhostLandmarks()
   });
 }
 
@@ -1416,7 +1637,7 @@ function renderReport() {
       .join('');
   }
 
-  // Dynamic Video Clinical Alerts + Tracking Waveform Sanity Plot
+  // Dynamic Video Clinical Alerts + Tracking Waveform Sanity Plot + 360° Polar Clock
   const dynAlertsCard = document.getElementById('dynamic-alerts-card');
   const dynAlertsList = document.getElementById('dynamic-alerts-list');
   if (dynAlertsCard && dynAlertsList) {
@@ -1424,6 +1645,15 @@ function renderReport() {
       dynAlertsCard.classList.remove('vf-hidden');
       const wfCanvas = document.getElementById('step3-waveform-canvas');
       if (wfCanvas) requestAnimationFrame(() => drawSanityWaveform(wfCanvas, dyn, state.bikeType));
+
+      const polarWrap = document.getElementById('step3-polar-wrap');
+      const polarCanvas = document.getElementById('step3-polar-canvas');
+      const clockProf = state.dynamicClip?.clockProfile || null;
+      if (polarWrap) polarWrap.classList.toggle('vf-hidden', !clockProf);
+      if (polarCanvas && clockProf) {
+        const curClockDeg = clockProf.frameClockDegs?.[state.dynamicFrameIdx] ?? null;
+        requestAnimationFrame(() => drawPedalClockChart(polarCanvas, clockProf, curClockDeg, state.bikeType));
+      }
 
       const locAlerts = (dyn.alerts || []).map((a) => localizeDynamicAlert(a, state.units));
       const alertItems = locAlerts.length
@@ -1785,6 +2015,7 @@ async function activateDynamicClip(clip, bannerText) {
     clip.frames?.some((f) => Object.values(f.landmarks || {}).some((l) => l?.tapeLocked))
   );
   dynamicUndoPropagationStack = [];
+  resetWhatIfSimulator({ rerender: false });
 
   // Video Findings Hero mode: hide manual pin/calibration drawers until requested
   const manDrawer = document.getElementById('manual-adjust-drawer');
@@ -1873,6 +2104,7 @@ async function activateDynamicClip(clip, bannerText) {
   setAiBanner('SNAPPED_HIGH', bannerText);
   renderVideoFindingsCard();
   renderDynamicMetricsStrip(clip);
+  renderWhatIfSimulator();
   goToStep(2);
   requestAnimationFrame(() => renderDynamicView());
 }
@@ -1885,7 +2117,7 @@ async function handleVideoUpload(file) {
   try {
     const clip = await analyzeVideoFile(file, poseService, {
       fps: 30,
-      maxSeconds: 7,
+      maxSeconds: MAX_VIDEO_SECONDS,
       bikeType: state.bikeType,
       enableTapeSnap,
       crankLengthMm,
@@ -2032,7 +2264,7 @@ async function handleRearViewUpload(file) {
   try {
     const report = await analyzeRearViewFile(file, poseService, {
       fps: 30,
-      maxSeconds: 7,
+      maxSeconds: MAX_VIDEO_SECONDS,
       bikeType: state.bikeType,
       signal: prog.signal,
       onProgress: (ratio, cur, total) => {
@@ -2626,6 +2858,7 @@ async function boot() {
           recomputeDynamicSummary();
         }
         renderLiveAngles();
+        renderWhatIfSimulator();
         if (state.step === 3) renderReport();
         return;
       }
@@ -2669,6 +2902,7 @@ async function boot() {
         }
       }
       renderLiveAngles();
+      if (meta?.dragFinished || hasActiveSimDelta()) renderWhatIfSimulator();
       if (state.step === 3) renderReport();
     },
     onUndoStateChange: (canUndo) => {
@@ -3119,6 +3353,54 @@ async function boot() {
     const dir = next >= state.dynamicFrameIdx ? 1 : -1;
     state.dynamicFrameIdx = next;
     renderDynamicView({ stepDir: dir });
+  });
+  document.getElementById('vid-trails-btn')?.addEventListener('click', (e) => {
+    state.showTrails = !state.showTrails;
+    const btn = e.currentTarget;
+    btn.classList.toggle('is-active', state.showTrails);
+    btn.setAttribute('aria-pressed', state.showTrails ? 'true' : 'false');
+    canvasEditor?.setShowTrails(state.showTrails);
+  });
+
+  // Live "What-If" Interactive IK Fit Simulator (v32)
+  const simSliderMap = [
+    ['sim-saddle-h', 'saddleHeightMm'],
+    ['sim-saddle-fa', 'saddleForeAftMm'],
+    ['sim-reach', 'reachMm'],
+    ['sim-stack', 'stackMm']
+  ];
+  for (const [elId, prop] of simSliderMap) {
+    document.getElementById(elId)?.addEventListener('input', (e) => {
+      state.simDelta[prop] = Number(e.target.value) || 0;
+      renderWhatIfSimulator();
+    });
+  }
+  document.getElementById('sim-auto-btn')?.addEventListener('click', () => {
+    const clip = state.dynamicClip;
+    const dyn = clip?.summary || null;
+    const curMetrics = dyn
+      ? (dyn.overallMetrics || dyn.bdcMetrics)
+      : computeMetrics(state.landmarks, state.photoWidth, state.photoHeight, state.facingRight, state.calibration);
+    const rec = computeRecommendedSliders(dyn, curMetrics, state.bikeType, {
+      frames: clip?.frames || null,
+      landmarks: state.landmarks,
+      photoWidth: clip?.width || state.photoWidth,
+      photoHeight: clip?.height || state.photoHeight,
+      facingRight: clip ? clip.facingRight : state.facingRight,
+      calibration: state.calibration,
+      crankCircle: clip?.crankCircle || null
+    });
+    state.simDelta = { ...rec };
+    for (const [elId, prop] of simSliderMap) {
+      const el = document.getElementById(elId);
+      if (el) el.value = String(rec[prop] ?? 0);
+    }
+    const drawer = document.getElementById('whatif-simulator-drawer');
+    if (drawer) drawer.open = true;
+    renderWhatIfSimulator();
+  });
+  document.getElementById('sim-reset-btn')?.addEventListener('click', () => {
+    resetWhatIfSimulator({ rerender: true });
   });
 
   // Step 2 controls

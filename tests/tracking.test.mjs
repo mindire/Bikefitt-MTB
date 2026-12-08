@@ -2,13 +2,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  MAX_VIDEO_FRAMES,
+  MAX_VIDEO_SECONDS,
   analyzeCapturedFrames,
   applySoftCyclingPhysics,
+  createDynamicDemoClip,
+  estimateCleatPoint,
   fitCrankCircle,
   refineYellowTapeMarkers,
   solveViterbiLegTrack
 } from '../js/video-analyzer.js';
-import { computeFitConfidence, mergeBikeCalibration } from '../js/biomechanics.js';
+import {
+  computeFitConfidence,
+  computePedalClockProfile,
+  computeRecommendedSliders,
+  formatClockTime,
+  mergeBikeCalibration,
+  simulateDynamicClipFit,
+  simulateFitAdjustment
+} from '../js/biomechanics.js';
 
 function makeMockCanvas(width, height, drawFn) {
   const buf = new Uint8ClampedArray(width * height * 4);
@@ -325,3 +337,161 @@ test('mergeBikeCalibration & computeFitConfidence enforce auto_crank composition
     'manual rim should award +10 calibration bonus'
   );
 });
+
+test('estimateCleatPoint & applySoftCyclingPhysics fit Cleat Crank Circle around true Bottom Bracket', () => {
+  assert.equal(MAX_VIDEO_SECONDS, 15);
+  assert.equal(MAX_VIDEO_FRAMES, 450);
+
+  // Precedence: cleat_tape > cleat_est (heel+foot 68%) > ankle_fallback
+  const tapePt = estimateCleatPoint({
+    landmarks: { ankle: { x: 0.4, y: 0.7 } },
+    extraLandmarks: { heel: { x: 0.36, y: 0.74 }, foot: { x: 0.48, y: 0.76, tapeLocked: true } }
+  });
+  assert.equal(tapePt.source, 'cleat_tape');
+  assert.equal(tapePt.x, 0.48);
+
+  const estPt = estimateCleatPoint({
+    landmarks: { ankle: { x: 0.4, y: 0.7 } },
+    extraLandmarks: { heel: { x: 0.36, y: 0.74 }, foot: { x: 0.48, y: 0.74 } }
+  });
+  assert.equal(estPt.source, 'cleat_est');
+  assert.ok(Math.abs(estPt.x - (0.36 + 0.68 * 0.12)) < 1e-6);
+
+  const fallbackPt = estimateCleatPoint({ landmarks: { ankle: { x: 0.42, y: 0.71 } } });
+  assert.equal(fallbackPt.source, 'ankle_fallback');
+  assert.equal(fallbackPt.x, 0.42);
+
+  // Build synthetic frames where Cleat orbits true BB (340, 340, r=70px) while Ankle is shifted up/back with ankling
+  const W = 640;
+  const H = 480;
+  const bbX = 340;
+  const bbY = 340;
+  const crankR = 70;
+  const frames = [];
+  for (let i = 0; i < 60; i++) {
+    const th = (i / 60) * Math.PI * 4;
+    const cleatX = bbX + Math.sin(th) * crankR;
+    const cleatY = bbY - Math.cos(th) * crankR;
+    const footPitch = (12 + 8 * Math.sin(th)) * (Math.PI / 180);
+    // Heel is 45px behind cleat along foot, toe is 21px forward (45/(45+21) ≈ 0.68)
+    const heelX = cleatX - Math.cos(footPitch) * 45;
+    const heelY = cleatY - Math.sin(footPitch) * 45;
+    const footX = cleatX + Math.cos(footPitch) * 21;
+    const footY = cleatY + Math.sin(footPitch) * 21;
+    // Ankle sits ~36px above heel
+    const ankleX = heelX + Math.sin(footPitch) * 28;
+    const ankleY = heelY - Math.cos(footPitch) * 28;
+    frames.push({
+      landmarks: {
+        hip: { x: 0.38, y: 0.25 },
+        knee: { x: 0.50 + 0.05 * Math.sin(th), y: 0.48 - 0.05 * Math.cos(th) },
+        ankle: { x: ankleX / W, y: ankleY / H }
+      },
+      extraLandmarks: {
+        heel: { x: heelX / W, y: heelY / H },
+        foot: { x: footX / W, y: footY / H }
+      }
+    });
+  }
+
+  const res = applySoftCyclingPhysics(frames, W, H);
+  assert.ok(res.crankCircle, 'Should return cleat crankCircle');
+  assert.equal(res.crankCircle.source, 'cleat_est');
+  assert.ok(Math.abs(res.crankCircle.cx - bbX) < 3.0, `Expected BB cx~${bbX}, got ${res.crankCircle.cx}`);
+  assert.ok(Math.abs(res.crankCircle.cy - bbY) < 3.0, `Expected BB cy~${bbY}, got ${res.crankCircle.cy}`);
+  assert.ok(Math.abs(res.crankCircle.r - crankR) < 3.0, `Expected crankR~${crankR}, got ${res.crankCircle.r}`);
+});
+
+test('simulateFitAdjustment preserves exact bone lengths and responds physically to saddle & cockpit sliders', () => {
+  const W = 960;
+  const H = 640;
+  const baseLms = {
+    hip: { x: 0.40, y: 0.38 },
+    knee: { x: 0.49, y: 0.60 },
+    ankle: { x: 0.43, y: 0.81 },
+    shoulder: { x: 0.55, y: 0.17 },
+    elbow: { x: 0.59, y: 0.33 },
+    wrist: { x: 0.66, y: 0.44 }
+  };
+  const seg = (a, b) => Math.hypot((a.x - b.x) * W, (a.y - b.y) * H);
+  const baseThigh = seg(baseLms.hip, baseLms.knee);
+  const baseShin = seg(baseLms.knee, baseLms.ankle);
+  const baseTorso = seg(baseLms.hip, baseLms.shoulder);
+  const baseUpper = seg(baseLms.shoulder, baseLms.elbow);
+  const baseFore = seg(baseLms.elbow, baseLms.wrist);
+
+  // Identity on 0 delta
+  const zero = simulateFitAdjustment(baseLms, { saddleHeightMm: 0, saddleForeAftMm: 0, reachMm: 0, stackMm: 0 }, { photoWidth: W, photoHeight: H, facingRight: true });
+  assert.equal(zero.landmarks.knee.x, baseLms.knee.x);
+  assert.equal(zero.landmarks.knee.y, baseLms.knee.y);
+
+  // Raising saddle +15 mm straightens leg (lower kneeFlex) while preserving exact thigh & shin lengths
+  const higher = simulateFitAdjustment(baseLms, { saddleHeightMm: 15 }, { photoWidth: W, photoHeight: H, facingRight: true });
+  assert.ok(higher.metrics.kneeFlex < zero.metrics.kneeFlex - 2, `Expected lower kneeFlex when raising saddle: ${higher.metrics.kneeFlex} vs ${zero.metrics.kneeFlex}`);
+  assert.ok(Math.abs(seg(higher.landmarks.hip, higher.landmarks.knee) - baseThigh) < 1.5, 'Thigh length must be preserved');
+  assert.ok(Math.abs(seg(higher.landmarks.knee, higher.landmarks.ankle) - baseShin) < 1.5, 'Shin length must be preserved');
+
+  // Raising bar stack +20 mm & shortening reach -15 mm raises torso upright while preserving torso/arm lengths
+  const upright = simulateFitAdjustment(baseLms, { reachMm: -15, stackMm: 20 }, { photoWidth: W, photoHeight: H, facingRight: true });
+  assert.ok(upright.metrics.torso > zero.metrics.torso + 1.5, `Expected higher torso angle: ${upright.metrics.torso} vs ${zero.metrics.torso}`);
+  assert.ok(Math.abs(seg(upright.landmarks.hip, upright.landmarks.shoulder) - baseTorso) < 1.5, 'Torso length must be preserved');
+  assert.ok(Math.abs(seg(upright.landmarks.shoulder, upright.landmarks.elbow) - baseUpper) < 1.5, 'Upper arm length must be preserved');
+  assert.ok(Math.abs(seg(upright.landmarks.elbow, upright.landmarks.wrist) - baseFore) < 1.5, 'Forearm length must be preserved');
+});
+
+test('computeRecommendedSliders & simulateDynamicClipFit dial a low-saddle clip toward ideal fit', () => {
+  const clip = createDynamicDemoClip('road_endurance', null, 172.5);
+  // Build a physically consistent low-saddle clip (-38 mm saddle drop preserving true thigh/shin bone lengths)
+  const lowFrames = clip.frames.map((f) => ({
+    ...f,
+    landmarks: simulateFitAdjustment(f.landmarks, { saddleHeightMm: -38 }, {
+      photoWidth: clip.width,
+      photoHeight: clip.height,
+      facingRight: clip.facingRight,
+      crankCircle: clip.crankCircle
+    }).landmarks
+  }));
+
+  const baseSim = simulateDynamicClipFit(lowFrames, { saddleHeightMm: 0 }, 'road_endurance', clip.width, clip.height, clip.facingRight, null, clip.crankCircle);
+  assert.equal(baseSim.afterScore, baseSim.beforeScore, '0-mm delta must be an exact score identity');
+  assert.ok(baseSim.before.kneeFlex > 42, `Low-saddle clip should have high knee flexion, got ${baseSim.before.kneeFlex}`);
+
+  const fakeSummary = {
+    mode: 'dynamic',
+    bdcMetrics: { kneeFlex: baseSim.before.kneeFlex },
+    tdcMetrics: { hip: baseSim.before.tdcHip },
+    overallMetrics: baseSim.before
+  };
+  const rec = computeRecommendedSliders(fakeSummary, baseSim.before, 'road_endurance', {
+    frames: lowFrames,
+    photoWidth: clip.width,
+    photoHeight: clip.height,
+    facingRight: clip.facingRight,
+    crankCircle: clip.crankCircle
+  });
+  assert.ok(rec.saddleHeightMm > 0, `Auto-dial should recommend raising saddle, got ${rec.saddleHeightMm}`);
+
+  const afterSim = simulateDynamicClipFit(lowFrames, rec, 'road_endurance', clip.width, clip.height, clip.facingRight, null, clip.crankCircle);
+  assert.ok(afterSim.after.kneeFlex < baseSim.before.kneeFlex - 3, 'Simulated Peak Ext should move closer to target');
+  assert.ok(afterSim.afterScore > baseSim.beforeScore, `IK Auto-Dial score (${afterSim.afterScore}) should strictly improve over low-saddle baseline (${baseSim.beforeScore})`);
+});
+
+test('computePedalClockProfile & formatClockTime map 360° cleat crank phases accurately', () => {
+  assert.equal(formatClockTime(0), '12:00');
+  assert.equal(formatClockTime(90), '3:00');
+  assert.equal(formatClockTime(165), '5:30');
+  assert.equal(formatClockTime(180), '6:00');
+  assert.equal(formatClockTime(270), '9:00');
+
+  const clip = createDynamicDemoClip('indoor_trainer', null, 172.5);
+  assert.ok(clip.crankCircle, 'Demo clip should include cleat crankCircle');
+  assert.equal(clip.crankCircle.source, 'cleat_est');
+  assert.ok(clip.trails?.cleat?.length > 100, 'Demo clip should include full cleat motion trail');
+
+  const clock = clip.clockProfile || computePedalClockProfile(clip.frames, clip.crankCircle, clip.width, clip.height, clip.facingRight);
+  assert.ok(clock, 'Should return clockProfile');
+  assert.equal(clock.coveredSectors, 24, 'Full multi-revolution clip should cover all 24 sectors');
+  assert.ok(clock.peakExtClockDeg >= 145 && clock.peakExtClockDeg <= 195, `Peak ext clock angle out of bottom window: ${clock.peakExtClockDeg}°`);
+  assert.ok(typeof clock.peakExtClockLabel === 'string' && clock.peakExtClockLabel.includes(':'));
+});
+

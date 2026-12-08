@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="VeloFit" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-180.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
-  <link rel="stylesheet" href="./css/styles.css?v=30" />
+  <link rel="stylesheet" href="./css/styles.css?v=32" />
 </head>
 <body>
   <div class="vf-shell">
@@ -194,15 +194,15 @@
             <div class="vf-stack-xs">
               <div class="vf-row-between">
                 <h2 class="vf-card-title" data-i18n="videoCardTitle">Dynamic 30 fps Video</h2>
-                <span class="vf-badge vf-badge--success" data-i18n="videoCardBadge">7s · 210 Frames</span>
+                <span class="vf-badge vf-badge--success" data-i18n="videoCardBadge">5–15s · 30fps</span>
               </div>
-              <p class="vf-card-subtitle" data-i18n="videoCardSubtitle">Tracks all 210 frames natively via MediaPipe VIDEO AI for peak extension, TDC hip clearance, ankling delta &amp; hip bounce.</p>
+              <p class="vf-card-subtitle" data-i18n="videoCardSubtitle">Analyzes every 30 fps frame (5s–15s, up to 450 frames) via MediaPipe VIDEO AI for cleat crank-orbit physics, peak extension, TDC hip &amp; ankling.</p>
             </div>
 
             <!-- Hero Primary Video Actions -->
             <div class="vf-photo-actions">
               <button id="open-video-timer-btn" data-testid="open-video-timer-btn" type="button" class="vf-btn vf-btn--primary" data-i18n="soloStudioBtn">
-                Solo Camera Studio (7s · 30fps)
+                Solo Camera Studio (5–15s · 30fps)
               </button>
 
               <label class="vf-btn vf-btn--secondary vf-file-btn">
@@ -414,6 +414,7 @@
                     <button id="vid-next-frame" type="button" class="vf-dock-btn vf-dock-btn--step" title="Next frame (+1)" aria-label="Next frame">+1 ›</button>
                     <button id="vid-jump-bdc" type="button" class="vf-dock-btn" data-i18n="peakExtBtn">Peak Ext</button>
                     <button id="vid-jump-tdc" type="button" class="vf-dock-btn" data-i18n="peakFlexBtn">Peak Flex</button>
+                    <button id="vid-trails-btn" data-testid="vid-trails-btn" type="button" class="vf-dock-btn is-active" aria-pressed="true" data-i18n="trailsBtn">Trails</button>
                   </div>
                   <span id="vid-frame-readout" class="vf-mono vf-tabular vf-card-subtitle" style="font-size:0.75rem;">1/210</span>
                 </div>
@@ -442,6 +443,68 @@
             <!-- 5-Tile Dynamic Kinematics Readout -->
             <div id="dynamic-metrics-strip" class="vf-metric-grid vf-hidden"></div>
           </div>
+
+          <!-- Live "What-If" Interactive IK Fit Simulator (Ghost Skeleton Overlay) -->
+          <details id="whatif-simulator-drawer" data-testid="whatif-simulator-drawer" class="vf-card vf-collapse-card vf-sim-card">
+            <summary class="vf-collapse-summary">
+              <span class="vf-row vf-wrap" style="gap:0.45rem;">
+                <span data-i18n="simDrawerTitle">Live "What-If" Fit Simulator</span>
+                <span id="sim-status-badge" class="vf-badge vf-badge--accent" data-i18n="simDrawerBadge">2-Bone IK Ghost</span>
+              </span>
+              <span class="vf-collapse-chevron" data-i18n="simOpenAction">Try ▾</span>
+            </summary>
+            <div class="vf-collapse-body vf-stack-sm">
+              <div class="vf-row-between vf-wrap" style="gap:0.45rem;">
+                <p class="vf-card-subtitle" style="flex:1;min-width:200px;" data-i18n="simSubtitle">
+                  Slide saddle or cockpit changes to preview a live cyan ghost skeleton &amp; predicted angles right on your bike before grabbing a hex key.
+                </p>
+                <div class="vf-row" style="gap:0.35rem;">
+                  <button id="sim-auto-btn" data-testid="sim-auto-btn" type="button" class="vf-btn vf-btn--primary vf-btn--sm" data-i18n="simAutoDialBtn">
+                    Auto-Dial Ideal
+                  </button>
+                  <button id="sim-reset-btn" data-testid="sim-reset-btn" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" data-i18n="simResetBtn">
+                    Reset
+                  </button>
+                </div>
+              </div>
+
+              <div class="vf-sim-grid">
+                <label class="vf-sim-control" for="sim-saddle-h">
+                  <div class="vf-row-between">
+                    <span class="vf-label" data-i18n="simSaddleHeight">Saddle Height</span>
+                    <span id="sim-saddle-h-val" class="vf-mono vf-tabular vf-sim-val">0 mm</span>
+                  </div>
+                  <input id="sim-saddle-h" data-testid="sim-saddle-h" type="range" min="-25" max="25" step="1" value="0" class="vf-range" />
+                </label>
+
+                <label class="vf-sim-control" for="sim-saddle-fa">
+                  <div class="vf-row-between">
+                    <span class="vf-label" data-i18n="simSaddleForeAft">Saddle Fore / Aft</span>
+                    <span id="sim-saddle-fa-val" class="vf-mono vf-tabular vf-sim-val">0 mm</span>
+                  </div>
+                  <input id="sim-saddle-fa" data-testid="sim-saddle-fa" type="range" min="-20" max="20" step="1" value="0" class="vf-range" />
+                </label>
+
+                <label class="vf-sim-control" for="sim-reach">
+                  <div class="vf-row-between">
+                    <span class="vf-label" data-i18n="simReach">Bar / Stem Reach</span>
+                    <span id="sim-reach-val" class="vf-mono vf-tabular vf-sim-val">0 mm</span>
+                  </div>
+                  <input id="sim-reach" data-testid="sim-reach" type="range" min="-30" max="30" step="2" value="0" class="vf-range" />
+                </label>
+
+                <label class="vf-sim-control" for="sim-stack">
+                  <div class="vf-row-between">
+                    <span class="vf-label" data-i18n="simStack">Bar Stack / Rise</span>
+                    <span id="sim-stack-val" class="vf-mono vf-tabular vf-sim-val">0 mm</span>
+                  </div>
+                  <input id="sim-stack" data-testid="sim-stack" type="range" min="-30" max="30" step="2" value="0" class="vf-range" />
+                </label>
+              </div>
+
+              <div id="sim-kpi-strip" data-testid="sim-kpi-strip" class="vf-sim-kpis"></div>
+            </div>
+          </details>
 
           <!-- Step 2 Primary Actions (Always Visible Above Secondary Drawers) -->
           <div class="vf-action-bar">
@@ -602,15 +665,25 @@
             </div>
           </div>
 
-          <!-- Dynamic Video Clinical Alerts + Tracking Waveform Sanity Plot (First Below Score) -->
+          <!-- Dynamic Video Clinical Alerts + Tracking Waveform + 360° Polar Clock -->
           <div id="dynamic-alerts-card" class="vf-card vf-stack-sm vf-hidden">
             <h3 class="vf-card-title" data-i18n="dynInsightsHeading">Dynamic Pedaling Insights (All Steady Revolutions)</h3>
-            <div class="vf-stack-sm" style="gap:0.38rem;">
-              <div class="vf-canvas-stage">
-                <canvas id="step3-waveform-canvas" class="vf-canvas" aria-label="Knee flexion and foot pitch tracking sanity waveform"></canvas>
+            <div class="vf-charts-split">
+              <div class="vf-stack-xs" style="min-width:0;">
+                <div class="vf-canvas-stage">
+                  <canvas id="step3-waveform-canvas" class="vf-canvas" aria-label="Knee flexion and foot pitch tracking sanity waveform"></canvas>
+                </div>
+                <div class="vf-card-subtitle" style="font-size:0.74rem;" data-i18n="waveformNote">
+                  Tracking sanity check: smooth repeating sine waves = clean 30 fps tracking. Sharp spikes indicate a lighting glitch or missed marker.
+                </div>
               </div>
-              <div class="vf-card-subtitle" style="font-size:0.74rem;" data-i18n="waveformNote">
-                Tracking sanity check: smooth repeating sine waves = clean 30 fps tracking. Sharp spikes indicate a lighting glitch or missed marker.
+              <div id="step3-polar-wrap" class="vf-stack-xs vf-hidden" style="min-width:0;">
+                <div class="vf-canvas-stage">
+                  <canvas id="step3-polar-canvas" data-testid="step3-polar-canvas" class="vf-canvas" aria-label="360-degree pedal-stroke polar clock"></canvas>
+                </div>
+                <div class="vf-card-subtitle" style="font-size:0.74rem;" data-i18n="polarNote">
+                  360° Cleat Crank Clock: exact pedal positions where Peak Extension &amp; Min Closed Hip occur.
+                </div>
               </div>
             </div>
             <div id="dynamic-alerts-list" class="vf-stack-sm"></div>
@@ -1061,6 +1134,16 @@
         <span id="camera-zoom-value" class="vf-mono vf-tabular" style="font-size:0.75rem;color:#fff;min-width:34px;text-align:right;">1.0×</span>
       </div>
 
+      <div id="camera-dur-row" class="vf-cam-aux-row" style="justify-content:space-between;">
+        <span class="vf-cam-chip" style="border:none;background:transparent;padding-left:0;color:#cbd5e1;" data-i18n="camDurationLabel">Clip</span>
+        <div class="vf-timer-pills" role="group" aria-label="Recording duration seconds">
+          <button id="rec-dur-5s" data-testid="rec-dur-5s" type="button" class="vf-cam-chip" aria-pressed="false">5s</button>
+          <button id="rec-dur-7s" data-testid="rec-dur-7s" type="button" class="vf-cam-chip active" aria-pressed="true">7s</button>
+          <button id="rec-dur-10s" data-testid="rec-dur-10s" type="button" class="vf-cam-chip" aria-pressed="false">10s</button>
+          <button id="rec-dur-15s" data-testid="rec-dur-15s" type="button" class="vf-cam-chip" aria-pressed="false">15s</button>
+        </div>
+      </div>
+
       <div class="vf-cam-aux-row">
         <div class="vf-cam-btn-group">
           <button id="camera-flip-btn" data-testid="camera-flip-btn" type="button" class="vf-cam-chip" data-i18n="camFlipRear">
@@ -1187,6 +1270,6 @@
   <!-- Toast Notification Region -->
   <div id="toast-region" class="vf-toast-region" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/app.js?v=30"></script>
+  <script type="module" src="./js/app.js?v=32"></script>
 </body>
 </html>
